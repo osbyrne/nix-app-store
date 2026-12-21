@@ -3,12 +3,15 @@ import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
   CATEGORIES,
+  CLANKER_INSTALL_PROMPT,
   CURATED_APPS,
   DARWIN_MODULE_SNIPPET,
+  DEFAULT_DMG_DOWNLOAD_URL,
   FAQ_ITEMS,
   FEATURES,
   INITIAL_INSTALLED,
   INITIAL_UPDATES,
+  LATEST_RELEASE_API_URL,
   NIX_BUILD_CMD,
   NIX_RUN_CMD,
   REPO_URL,
@@ -16,12 +19,16 @@ import {
   buildHtmlSnippet,
   buildMarkdownSnippet,
   buildProtocolUrl,
+  extractLatestDmgRelease,
   formatAppsJson,
   type AppCategory,
   type CatalogApp,
   type ProtocolMode,
 } from "./data";
 import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
   LayersIcon,
   LinkIcon,
   SnowflakeIcon,
@@ -58,6 +65,9 @@ const Model = Schema.Struct({
   protocolTarget: Schema.String,
   protocolName: Schema.String,
   snippetFormat: SnippetFormatSchema,
+  latestReleaseVersion: Schema.NullOr(Schema.String),
+  latestDmgUrl: Schema.String,
+  latestDmgName: Schema.NullOr(Schema.String),
 });
 
 type AppModel = typeof Model.Type;
@@ -80,6 +90,12 @@ const Message = UiSchema.TaggedEnum({
   UpdatedProtocolTarget: { value: Schema.String },
   UpdatedProtocolName: { value: Schema.String },
   SelectedSnippetFormat: { format: SnippetFormatSchema },
+  LoadedLatestRelease: {
+    version: Schema.NullOr(Schema.String),
+    dmgUrl: Schema.String,
+    dmgName: Schema.NullOr(Schema.String),
+  },
+  FailedLatestRelease: {},
 });
 
 type AppMessage = typeof Message.Type;
@@ -101,6 +117,48 @@ const ResetCopied = Command.make(
   { args: { key: Schema.String } },
   ({ key }) => Effect.sleep("1800 millis").pipe(Effect.as(Message.ClearedCopied({ key }))),
 );
+
+const FetchLatestRelease = Command.make("FetchLatestRelease", {}, () => {
+  if (typeof window === "undefined") {
+    return Effect.succeed(Message.FailedLatestRelease());
+  }
+  return Effect.tryPromise(async () => {
+    try {
+      const res = await fetch("/api/latest-release", {
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          version?: unknown;
+          dmgUrl?: unknown;
+          dmgName?: unknown;
+        };
+        if (typeof data.dmgUrl === "string" && data.dmgUrl.length > 0) {
+          return {
+            version: typeof data.version === "string" ? data.version : null,
+            dmgUrl: data.dmgUrl,
+            dmgName: typeof data.dmgName === "string" ? data.dmgName : null,
+          };
+        }
+      }
+    } catch {
+      // Fall back to GitHub Releases API in local dev without Worker
+    }
+
+    const ghRes = await fetch(LATEST_RELEASE_API_URL, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!ghRes.ok) {
+      throw new Error(`GitHub API HTTP ${ghRes.status}`);
+    }
+    return extractLatestDmgRelease(await ghRes.json());
+  }).pipe(
+    Effect.match({
+      onSuccess: (release) => Message.LoadedLatestRelease(release),
+      onFailure: () => Message.FailedLatestRelease(),
+    }),
+  );
+});
 
 function filterApps(category: AppCategory, query: string): ReadonlyArray<CatalogApp> {
   const q = query.trim().toLowerCase();
@@ -378,20 +436,24 @@ export const App = Html.component({
   model: Model,
   message: Message,
 }).make({
-  init: () => ({
-    activeTab: "discover" as SidebarTab,
-    searchQuery: "",
-    selectedCategory: "All" as AppCategory,
-    installedAttrs: [...INITIAL_INSTALLED],
-    pendingInstallAttr: null,
-    updatesRemaining: INITIAL_UPDATES.map((u) => u.attr),
-    activityMessage: "Ready (~/.config/nix-app-store#mac)",
-    copiedKey: null,
-    protocolMode: "flake" as ProtocolMode,
-    protocolTarget: "github:osbyrne/MacUp",
-    protocolName: "MacUp",
-    snippetFormat: "html" as const,
-  }),
+  init: ($) =>
+    $.set({
+      activeTab: "discover" as SidebarTab,
+      searchQuery: "",
+      selectedCategory: "All" as AppCategory,
+      installedAttrs: [...INITIAL_INSTALLED],
+      pendingInstallAttr: null,
+      updatesRemaining: INITIAL_UPDATES.map((u) => u.attr),
+      activityMessage: "Ready (~/.config/nix-app-store#mac)",
+      copiedKey: null,
+      protocolMode: "flake" as ProtocolMode,
+      protocolTarget: "github:osbyrne/MacUp",
+      protocolName: "MacUp",
+      snippetFormat: "html" as const,
+      latestReleaseVersion: null,
+      latestDmgUrl: DEFAULT_DMG_DOWNLOAD_URL,
+      latestDmgName: null,
+    }).run(FetchLatestRelease.make({})),
   update: {
     SelectedTab: ($, { tab }) => $.evolve({ activeTab: () => tab }),
     UpdatedSearch: ($, { value }) => $.evolve({ searchQuery: () => value }),
@@ -441,6 +503,13 @@ export const App = Html.component({
     UpdatedProtocolTarget: ($, { value }) => $.evolve({ protocolTarget: () => value }),
     UpdatedProtocolName: ($, { value }) => $.evolve({ protocolName: () => value }),
     SelectedSnippetFormat: ($, { format }) => $.evolve({ snippetFormat: () => format }),
+    LoadedLatestRelease: ($, { version, dmgUrl, dmgName }) =>
+      $.evolve({
+        latestReleaseVersion: () => version,
+        latestDmgUrl: () => dmgUrl,
+        latestDmgName: () => dmgName,
+      }),
+    FailedLatestRelease: ($) => $.model,
   },
   view: (h, model) => {
     const protocolUrl = buildProtocolUrl(
@@ -493,20 +562,46 @@ export const App = Html.component({
             .children("App store convenience on Nix-solid foundations"),
           h.div.class(sx(styles.heroActions)).children(
             h.div.class(sx(styles.heroActionRow)).children(
-              h.div.class(sx(styles.heroCommand)).children(
-                SnowflakeIcon(h, 18),
-                h.code.class(sx(styles.heroCode)).children(NIX_RUN_CMD),
-                h.button
-                  .attr("type", "button")
-                  .attr("aria-label", "Copy nix run command")
-                  .class(sx(styles.copyPill, model.copiedKey === "hero" && styles.copyPillCopied))
-                  .on("click", Message.RequestedCopy({ key: "hero", text: NIX_RUN_CMD }))
-                  .children(model.copiedKey === "hero" ? "Copied" : "Copy"),
-              ),
+              h.a
+                .class(sx(styles.link, styles.primaryDownloadPill))
+                .attrs({
+                  href: model.latestDmgUrl,
+                  ...(model.latestDmgName ? { download: model.latestDmgName } : {}),
+                })
+                .children(
+                  DownloadIcon(h, 18),
+                  model.latestReleaseVersion
+                    ? `Download ${model.latestReleaseVersion}`
+                    : "Download for macOS",
+                  h.span.class(sx(styles.downloadBadge)).children(".dmg"),
+                ),
               h.a
                 .class(sx(styles.link, styles.secondaryPill))
                 .attr("href", "#protocol")
                 .children(LinkIcon(h, 16), "Build Install Link"),
+            ),
+            h.p.class(sx(styles.clankerSubtext)).children(
+              "or, copy this prompt for your clanker to install it with nix",
+              h.button
+                .attr("type", "button")
+                .attr("aria-label", "Copy prompt to install Nix App Store with idiomatic Nix")
+                .class(
+                  sx(
+                    styles.clankerCopyBtn,
+                    model.copiedKey === "clanker-prompt" && styles.clankerCopyBtnCopied,
+                  ),
+                )
+                .on(
+                  "click",
+                  Message.RequestedCopy({
+                    key: "clanker-prompt",
+                    text: CLANKER_INSTALL_PROMPT,
+                  }),
+                )
+                .children(
+                  model.copiedKey === "clanker-prompt" ? CheckIcon(h, 13) : CopyIcon(h, 13),
+                  model.copiedKey === "clanker-prompt" ? "Copied" : "Copy prompt",
+                ),
             ),
           ),
         ),

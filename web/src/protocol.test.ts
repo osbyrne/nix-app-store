@@ -6,6 +6,7 @@ import {
   buildHtmlSnippet,
   buildMarkdownSnippet,
   buildProtocolUrl,
+  extractLatestDmgRelease,
   formatAppsJson,
 } from "./data";
 
@@ -50,6 +51,30 @@ describe("protocol link builders", () => {
       flakes: [],
     });
   });
+  it("extracts the latest universal .dmg asset from a GitHub release payload", () => {
+    const release = extractLatestDmgRelease({
+      tag_name: "v0.2.0",
+      html_url: "https://github.com/osbyrne/nix-app-store/releases/tag/v0.2.0",
+      assets: [
+        {
+          name: "NixAppStore-0.2.0-universal.zip",
+          browser_download_url:
+            "https://github.com/osbyrne/nix-app-store/releases/download/v0.2.0/NixAppStore-0.2.0-universal.zip",
+        },
+        {
+          name: "NixAppStore-0.2.0-universal.dmg",
+          browser_download_url:
+            "https://github.com/osbyrne/nix-app-store/releases/download/v0.2.0/NixAppStore-0.2.0-universal.dmg",
+        },
+      ],
+    });
+    expect(release).toEqual({
+      version: "v0.2.0",
+      dmgName: "NixAppStore-0.2.0-universal.dmg",
+      dmgUrl:
+        "https://github.com/osbyrne/nix-app-store/releases/download/v0.2.0/NixAppStore-0.2.0-universal.dmg",
+    });
+  });
 });
 
 describe("EffectUI SSR", () => {
@@ -59,6 +84,9 @@ describe("EffectUI SSR", () => {
     );
     expect(rendered.failures).toHaveLength(0);
     expect(rendered.html).toContain("Nix App Store");
+    expect(rendered.html).toContain('href="/download"');
+    expect(rendered.html).toContain(".dmg");
+    expect(rendered.html).toContain("or, copy this prompt for your clanker to install it with nix");
     expect(rendered.html).toContain("nix run github:osbyrne/nix-app-store");
     expect(rendered.html).toContain("nix-app-store://install");
   });

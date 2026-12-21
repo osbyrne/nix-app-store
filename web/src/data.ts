@@ -223,6 +223,74 @@ export const FAQ_ITEMS = [
 export const NIX_RUN_CMD = "nix run github:osbyrne/nix-app-store";
 export const NIX_BUILD_CMD = "nix build github:osbyrne/nix-app-store";
 export const REPO_URL = "https://github.com/osbyrne/nix-app-store";
+export const CLANKER_INSTALL_PROMPT = `Install Nix App Store (github:osbyrne/nix-app-store) on this Mac using idiomatic Nix:
+
+1. Check if I already have a nix-darwin flake (for example in ~/dotfiles, ~/.config/nix-darwin, or /etc/nix-darwin).
+2. If I have an existing nix-darwin flake:
+   - Add \`nix-app-store.url = "github:osbyrne/nix-app-store";\` to \`inputs\`.
+   - Import \`nix-app-store.darwinModules.default\` in my darwinConfiguration modules.
+   - Enable \`services.nix-app-store\` with \`enable = true;\`, \`flakePath\` set to my flake directory, \`hostName\` set to my darwinConfiguration host, and \`manifestFile = ./apps.json;\` (create an empty \`{ "version": 1, "apps": [] }\` manifest if needed).
+   - Keep \`nix.enable = false;\` if Determinate Nix manages my daemon, then run \`darwin-rebuild switch\` to apply.
+3. If I do not have a nix-darwin flake yet:
+   - Verify Determinate Nix is installed with flakes enabled, then launch \`nix run github:osbyrne/nix-app-store\` so it can bootstrap a self-contained nix-darwin flake at ~/.config/nix-app-store.
+4. Verify "Nix App Store.app" is installed and ready to launch.`;
+export const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
+export const LATEST_RELEASE_API_URL =
+  "https://api.github.com/repos/osbyrne/nix-app-store/releases/latest";
+export const DEFAULT_DMG_DOWNLOAD_URL = "/download";
+
+export interface LatestDmgRelease {
+  readonly version: string | null;
+  readonly dmgUrl: string;
+  readonly dmgName: string | null;
+}
+
+interface GitHubReleaseAssetLike {
+  readonly name?: unknown;
+  readonly browser_download_url?: unknown;
+}
+
+interface GitHubReleaseLike {
+  readonly tag_name?: unknown;
+  readonly html_url?: unknown;
+  readonly assets?: unknown;
+}
+
+export function extractLatestDmgRelease(payload: unknown): LatestDmgRelease {
+  if (!payload || typeof payload !== "object") {
+    return { version: null, dmgUrl: DEFAULT_DMG_DOWNLOAD_URL, dmgName: null };
+  }
+  const data = payload as GitHubReleaseLike;
+  const version = typeof data.tag_name === "string" && data.tag_name.length > 0 ? data.tag_name : null;
+  const assets = Array.isArray(data.assets) ? (data.assets as ReadonlyArray<GitHubReleaseAssetLike>) : [];
+  const dmgAsset =
+    assets.find(
+      (asset) =>
+        typeof asset.name === "string" &&
+        asset.name.endsWith("-universal.dmg") &&
+        typeof asset.browser_download_url === "string",
+    ) ??
+    assets.find(
+      (asset) =>
+        typeof asset.name === "string" &&
+        asset.name.endsWith(".dmg") &&
+        typeof asset.browser_download_url === "string",
+    );
+
+  const fallbackUrl =
+    typeof data.html_url === "string" && data.html_url.length > 0
+      ? data.html_url
+      : DEFAULT_DMG_DOWNLOAD_URL;
+
+  return {
+    version,
+    dmgUrl:
+      typeof dmgAsset?.browser_download_url === "string"
+        ? dmgAsset.browser_download_url
+        : fallbackUrl,
+    dmgName: typeof dmgAsset?.name === "string" ? dmgAsset.name : null,
+  };
+}
 
 export const DARWIN_MODULE_SNIPPET = `{
   inputs.nix-app-store.url = "github:osbyrne/nix-app-store";
