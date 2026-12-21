@@ -1,0 +1,33 @@
+import { Buffer } from "node:buffer";
+
+const site = "https://nixappstore.osbyrne.workers.dev";
+const files = new Bun.Glob("**/*").scanSync({ cwd: "dist", onlyFiles: true });
+
+for (const path of files) {
+  const url = new URL(path === "index.html" ? "/" : path, site);
+  const expected = await Bun.file(`dist/${path}`).bytes();
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!response.ok || !Buffer.from(await response.arrayBuffer()).equals(expected)) {
+        throw new Error(`Deployment mismatch at ${url} (HTTP ${response.status})`);
+      }
+      console.log(`Verified ${url}`);
+      break;
+    } catch (error) {
+      if (attempt === 8) throw error;
+      await Bun.sleep(4000);
+    }
+  }
+}
+
+const healthUrl = new URL("/api/health", site);
+const healthRes = await fetch(healthUrl, { signal: AbortSignal.timeout(10000) });
+if (!healthRes.ok) {
+  throw new Error(`Health check failed at ${healthUrl} (HTTP ${healthRes.status})`);
+}
+const health = (await healthRes.json()) as { status?: string; app?: string };
+if (health.status !== "ok") {
+  throw new Error(`Unexpected health payload: ${JSON.stringify(health)}`);
+}
+console.log(`Verified ${healthUrl}:`, health);

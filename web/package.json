@@ -1,0 +1,33 @@
+{
+  "name": "nix-app-store-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "styles": "bun scripts/compile-styles.ts",
+    "dev": "bun run styles && bun --hot ./index.html",
+    "typecheck": "bun run styles && tsc --noEmit",
+    "test": "bun run styles && bun test",
+    "build": "bun run typecheck && bun scripts/build.ts",
+    "deploy": "bun run build && bunx alchemy deploy --stage prod --profile osbyrne --yes",
+    "destroy": "bunx alchemy destroy --stage prod --profile osbyrne --yes",
+    "bootstrap:ci": "bunx alchemy deploy alchemy.ci.ts --stage prod --profile osbyrne --yes",
+    "verify": "bun scripts/verify.ts"
+  },
+  "dependencies": {
+    "@stylexjs/stylex": "^0.19.2",
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/github": "2.0.0-beta.88",
+    "@babel/core": "^7.28.0",
+    "@effect/platform-bun": "~4.2.0",
+    "@effect/platform-node": "~4.2.0",
+    "@stylexjs/babel-plugin": "^0.19.2",
+    "@types/babel__core": "^7.20.5",
+    "@types/bun": "^1.5.0",
+    "alchemy": "2.0.0-beta.88",
+    "typescript": "^5.9.3"
+  },
+  "packageManager": "bun@1.4.5"
+}

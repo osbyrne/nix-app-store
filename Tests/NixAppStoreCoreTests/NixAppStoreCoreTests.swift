@@ -1,0 +1,201 @@
+import Foundation
+import XCTest
+@testable import NixAppStoreCore
+
+final class NixAppStoreCoreTests: XCTestCase {
+    // MARK: - URLSchemeHandler Tests
+
+    func testParseNixpkgsQueryURL() throws {
+        let url = try XCTUnwrap(URL(string: "nix-app-store://install?pkg=raycast&name=Raycast"))
+        let link = try URLSchemeHandler.parse(url)
+        guard case .install(let req) = link else {
+            return XCTFail("Expected .install deep link")
+        }
+        XCTAssertEqual(req.kind, .nixpkgs)
+        XCTAssertEqual(req.nixpkgsAttr, "raycast")
+        XCTAssertEqual(req.displayName, "Raycast")
+        XCTAssertFalse(req.isThirdPartyFlake)
+    }
+
+    func testParseNixpkgsShorthandPathURL() throws {
+        let url = try XCTUnwrap(URL(string: "nix-app-store://install/zed-editor"))
+        let link = try URLSchemeHandler.parse(url)
+        guard case .install(let req) = link else {
+            return XCTFail("Expected .install deep link")
+        }
+        XCTAssertEqual(req.kind, .nixpkgs)
+        XCTAssertEqual(req.nixpkgsAttr, "zed-editor")
+        XCTAssertEqual(req.displayName, "Zed Editor")
+    }
+
+    func testParseFlakeURLWithFragment() throws {
+        let url = try XCTUnwrap(URL(string: "nix-app-store://install?flake=github:osbyrne/my-app#desktop&name=My%20App"))
+        let link = try URLSchemeHandler.parse(url)
+        guard case .install(let req) = link else {
+            return XCTFail("Expected .install deep link")
+        }
+        XCTAssertEqual(req.kind, .flake)
+        XCTAssertEqual(req.flakeUrl, "github:osbyrne/my-app")
+        XCTAssertEqual(req.outputAttr, "desktop")
+        XCTAssertEqual(req.displayName, "My App")
+        XCTAssertTrue(req.isThirdPartyFlake)
+    }
+
+    func testParseFlakeURLWithPercentEncodedFragment() throws {
+        let url = try XCTUnwrap(URL(string: "nix-app-store://install?flake=github:osbyrne/my-app%23desktop&name=My%20App"))
+        let link = try URLSchemeHandler.parse(url)
+        guard case .install(let req) = link else {
+            return XCTFail("Expected .install deep link")
+        }
+        XCTAssertEqual(req.kind, .flake)
+        XCTAssertEqual(req.flakeUrl, "github:osbyrne/my-app")
+        XCTAssertEqual(req.outputAttr, "desktop")
+        XCTAssertEqual(req.displayName, "My App")
+    }
+
+    func testParseFlakeURLWithPkgQueryParam() throws {
+        let url = try XCTUnwrap(URL(string: "nix-app-store://install?flake=github:acme/widget&pkg=widget-mac"))
+        let link = try URLSchemeHandler.parse(url)
+        guard case .install(let req) = link else {
+            return XCTFail("Expected .install deep link")
+        }
+        XCTAssertEqual(req.kind, .flake)
+        XCTAssertEqual(req.flakeUrl, "github:acme/widget")
+        XCTAssertEqual(req.outputAttr, "widget-mac")
+        XCTAssertEqual(req.displayName, "Widget Mac")
+    }
+
+    func testParseNavigationDeepLinks() throws {
+        XCTAssertEqual(try URLSchemeHandler.parse(URL(string: "nix-app-store://updates")!), .openUpdates)
+        XCTAssertEqual(try URLSchemeHandler.parse(URL(string: "nix-app-store://installed")!), .openInstalled)
+        XCTAssertEqual(try URLSchemeHandler.parse(URL(string: "nix-app-store://setup")!), .openSetup)
+        XCTAssertEqual(try URLSchemeHandler.parse(URL(string: "nix-app-store://search?q=ghostty")!), .search("ghostty"))
+    }
+
+    func testRejectsUnsafeURLsAndInjection() {
+        let badURLs = [
+            "https://example.com/install?pkg=raycast",
+            "nix-app-store://install?pkg=raycast;rm+-rf+/",
+            "nix-app-store://install?pkg=../etc/passwd",
+            "nix-app-store://install?flake=path:/etc/shadow",
+            "nix-app-store://install?flake=github:owner/repo$(whoami)",
+            "nix-app-store://install?flake=github:onlyonepart",
+            "nix-app-store://unknown"
+        ]
+        for raw in badURLs {
+            if let url = URL(string: raw) {
+                XCTAssertThrowsError(try URLSchemeHandler.parse(url), "Expected rejection for: \(raw)")
+            }
+        }
+    }
+
+    // MARK: - Manifest & Flake Generator Tests
+
+    func testManifestAddRemoveAndRollback() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nix-app-store-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let manager = StoreManifestManager(flakeDirectoryURL: tempDir)
+        let req1 = InstallRequest(displayName: "Raycast", kind: .nixpkgs, nixpkgsAttr: "raycast")
+        let (m1, e1) = try manager.addApp(from: req1)
+        XCTAssertEqual(m1.apps.count, 1)
+        XCTAssertEqual(e1.id, "nixpkgs:raycast")
+
+        // Adding duplicate should fail
+        XCTAssertThrowsError(try manager.addApp(from: req1))
+
+        let snapshot = manager.takeSnapshot()
+
+        let req2 = InstallRequest(
+            displayName: "My Tool",
+            kind: .flake,
+            flakeUrl: "github:osbyrne/my-tool",
+            outputAttr: "default"
+        )
+        let (m2, e2) = try manager.addApp(from: req2)
+        XCTAssertEqual(m2.apps.count, 2)
+        XCTAssertEqual(e2.inputName, "app_osbyrne_my_tool")
+
+        // Rollback restores snapshot
+        manager.restoreSnapshot(snapshot)
+        let restored = manager.loadManifest()
+        XCTAssertEqual(restored.apps.count, 1)
+        XCTAssertEqual(restored.apps.first?.id, "nixpkgs:raycast")
+
+        // Remove works cleanly
+        let (m3, removed) = try manager.removeApp(id: "nixpkgs:raycast")
+        XCTAssertEqual(removed.name, "Raycast")
+        XCTAssertTrue(m3.apps.isEmpty)
+    }
+
+    func testFlakeGeneratorProducesDeterminateCompatibleNix() {
+        let manifest = StoreManifest(apps: [
+            StoreAppEntry(id: "nixpkgs:raycast", name: "Raycast", kind: .nixpkgs, attr: "raycast"),
+            StoreAppEntry(
+                id: "flake:github:osbyrne/cool-app#default",
+                name: "Cool App",
+                kind: .flake,
+                flakeUrl: "github:osbyrne/cool-app",
+                outputAttr: "default",
+                inputName: "app_osbyrne_cool_app"
+            )
+        ])
+
+        let params = StoreFlakeParameters(
+            hostName: "macbook",
+            username: "alice",
+            architecture: "aarch64-darwin",
+            allowUnfree: true,
+            useDeterminateNix: true
+        )
+
+        let flake = StoreFlakeGenerator.generateFlakeNix(manifest: manifest, params: params)
+        XCTAssertTrue(flake.contains(StoreFlakeGenerator.managedHeaderMarker))
+        XCTAssertTrue(flake.contains("nix.enable = false;"))
+        XCTAssertTrue(flake.contains("nixpkgs.config.allowUnfree = true;"))
+        XCTAssertTrue(flake.contains("app_osbyrne_cool_app.url = \"github:osbyrne/cool-app\";"))
+        XCTAssertTrue(flake.contains("darwinConfigurations.\"macbook\""))
+        XCTAssertTrue(flake.contains("system.primaryUser = \"alice\";"))
+
+        // Validate generated Nix syntax with nix-instantiate --parse when available
+        let nixInstantiate = "/nix/var/nix/profiles/default/bin/nix-instantiate"
+        if FileManager.default.isExecutableFile(atPath: nixInstantiate) {
+            let tmpFile = FileManager.default.temporaryDirectory
+                .appendingPathComponent("nix-app-store-flake-\(UUID().uuidString).nix")
+            try? flake.write(to: tmpFile, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+            let result = try? ProcessRunner.runCapturingOutput(
+                executable: nixInstantiate,
+                arguments: ["--parse", tmpFile.path]
+            )
+            XCTAssertEqual(result?.exitCode, 0, "Generated flake.nix failed Nix syntax check: \(result?.stderr ?? "")")
+        }
+    }
+
+    // MARK: - Catalog Search JSON Parsing
+
+    func testParseNixSearchJSON() throws {
+        let sampleJSON = """
+        {
+          "legacyPackages.aarch64-darwin.ghostty": {
+            "pname": "ghostty",
+            "version": "1.1.0",
+            "description": "Fast, native, feature-rich terminal emulator"
+          },
+          "legacyPackages.aarch64-darwin.python312Packages.ghostty-helper": {
+            "pname": "ghostty-helper",
+            "version": "0.1.0",
+            "description": "Helper"
+          }
+        }
+        """
+
+        let results = try AppCatalog.parseNixSearchJSON(sampleJSON, query: "ghostty")
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results.first?.attr, "ghostty")
+        XCTAssertEqual(results.first?.version, "1.1.0")
+    }
+}

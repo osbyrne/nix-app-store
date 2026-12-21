@@ -1,0 +1,191 @@
+import Foundation
+
+public struct SystemUpdaterError: LocalizedError {
+    public let message: String
+    public var errorDescription: String? { message }
+
+    public init(message: String) {
+        self.message = message
+    }
+}
+
+public final class SystemUpdater {
+    private let config: AppConfig
+
+    public init(config: AppConfig) {
+        self.config = config
+    }
+
+    /// Installs an app into apps.json, regenerates managed flake.nix if applicable,
+    /// and switches nix-darwin. Automatically rolls back manifest/flake on error or cancel.
+    public func installApp(
+        _ request: InstallRequest,
+        log: @escaping (String) -> Void
+    ) async throws -> StoreAppEntry {
+        let envManager = EnvironmentManager()
+        let status = envManager.inspect(config: config)
+
+        guard status.nixInstalled else {
+            throw SystemUpdaterError(message: "Determinate Nix is not installed. Complete Setup first.")
+        }
+
+        if !status.flakeExists {
+            try envManager.initializeStoreFlake(
+                config: config,
+                useDeterminateNix: status.isDeterminateNix || true,
+                log: log
+            )
+        }
+
+        let isManaged = StoreFlakeGenerator.isManagedStoreFlake(at: config.flakeFileURL)
+        if !isManaged && request.kind == .flake {
+            throw SystemUpdaterError(
+                message: "Your flake at \(config.flakePath) is a custom dotfiles flake. Switch to a managed Nix App Store flake (~/.config/nix-app-store) in Setup to auto-add third-party flake inputs, or add \(request.targetSummary) to your dotfiles flake manually."
+            )
+        }
+
+        let manifestManager = StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL)
+        let snapshot = manifestManager.takeSnapshot()
+
+        do {
+            log("Adding \(request.displayName) (\(request.targetSummary)) to apps.json...")
+            let (manifest, entry) = try manifestManager.addApp(from: request)
+
+            if isManaged {
+                try writeManagedFlake(manifest: manifest, isDeterminate: status.isDeterminateNix || true)
+                log("Updated Nix App Store flake.nix.")
+            }
+
+            if request.kind == .flake, let inputName = entry.inputName {
+                log("Locking flake input \(inputName)...")
+                let lockExit = try ProcessRunner.runStreaming(
+                    executable: config.nixBin,
+                    arguments: ["flake", "lock", "--update-input", inputName],
+                    workingDirectory: config.flakeDirectoryURL,
+                    log: log
+                )
+                guard lockExit == 0 else {
+                    throw SystemUpdaterError(message: "Failed to lock flake input \(inputName) (exit \(lockExit)).")
+                }
+            }
+
+            log("Applying nix-darwin configuration (Touch ID / administrator prompt)...")
+            try runPrivilegedDarwinRebuild(log: log)
+            log("Successfully installed \(entry.name).")
+            return entry
+        } catch {
+            log("Rolling back apps.json and flake.nix after error...")
+            manifestManager.restoreSnapshot(snapshot)
+            throw error
+        }
+    }
+
+    /// Removes an app from apps.json, regenerates managed flake.nix if applicable,
+    /// and switches nix-darwin. Automatically rolls back on error or cancel.
+    public func removeApp(
+        id: String,
+        log: @escaping (String) -> Void
+    ) async throws -> StoreAppEntry {
+        let envManager = EnvironmentManager()
+        let status = envManager.inspect(config: config)
+        let isManaged = StoreFlakeGenerator.isManagedStoreFlake(at: config.flakeFileURL)
+
+        let manifestManager = StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL)
+        let snapshot = manifestManager.takeSnapshot()
+
+        do {
+            let (manifest, removed) = try manifestManager.removeApp(id: id)
+            log("Removed \(removed.name) from apps.json.")
+
+            if isManaged {
+                try writeManagedFlake(manifest: manifest, isDeterminate: status.isDeterminateNix || true)
+                log("Updated Nix App Store flake.nix.")
+            }
+
+            log("Applying nix-darwin configuration (Touch ID / administrator prompt)...")
+            try runPrivilegedDarwinRebuild(log: log)
+            log("Successfully removed \(removed.name).")
+            return removed
+        } catch {
+            log("Rolling back apps.json and flake.nix after error...")
+            manifestManager.restoreSnapshot(snapshot)
+            throw error
+        }
+    }
+
+    public func runUpdateAll(log: @escaping (String) -> Void) async throws {
+        log("Step 1/2: Running nix flake update in \(config.flakePath)...")
+        let flakeExit = try ProcessRunner.runStreaming(
+            executable: config.nixBin,
+            arguments: ["flake", "update"],
+            workingDirectory: config.flakeDirectoryURL,
+            log: log
+        )
+        guard flakeExit == 0 else {
+            throw SystemUpdaterError(message: "nix flake update failed (exit code \(flakeExit))")
+        }
+
+        log("Step 2/2: Requesting Touch ID / administrator authorization for darwin-rebuild switch...")
+        try runPrivilegedDarwinRebuild(log: log)
+        log("System update complete.")
+    }
+
+    /// Updates a single flake input (e.g. a custom app's flake input or `nixpkgs`) and switches.
+    public func runUpdateInput(_ inputName: String, log: @escaping (String) -> Void) async throws {
+        log("Step 1/2: Updating flake input '\(inputName)' in \(config.flakePath)...")
+        let flakeExit = try ProcessRunner.runStreaming(
+            executable: config.nixBin,
+            arguments: ["flake", "update", inputName],
+            workingDirectory: config.flakeDirectoryURL,
+            log: log
+        )
+        guard flakeExit == 0 else {
+            throw SystemUpdaterError(message: "nix flake update \(inputName) failed (exit code \(flakeExit))")
+        }
+
+        log("Step 2/2: Requesting Touch ID / administrator authorization for darwin-rebuild switch...")
+        try runPrivilegedDarwinRebuild(log: log)
+        log("Updated \(inputName) successfully.")
+    }
+
+    /// Regenerates the managed flake.nix (e.g. after changing settings like allowUnfree) and applies.
+    public func syncManagedFlake(log: @escaping (String) -> Void) async throws {
+        guard StoreFlakeGenerator.isManagedStoreFlake(at: config.flakeFileURL) else {
+            throw SystemUpdaterError(message: "Flake at \(config.flakePath) is not managed by Nix App Store.")
+        }
+        let status = EnvironmentManager().inspect(config: config)
+        let manifest = StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL).loadManifest()
+        try writeManagedFlake(manifest: manifest, isDeterminate: status.isDeterminateNix || true)
+        log("Regenerated flake.nix; switching nix-darwin...")
+        try runPrivilegedDarwinRebuild(log: log)
+        log("Configuration synced.")
+    }
+
+    private func writeManagedFlake(manifest: StoreManifest, isDeterminate: Bool) throws {
+        let params = StoreFlakeParameters(
+            hostName: config.hostName,
+            username: EnvironmentManager.currentUsername,
+            architecture: EnvironmentManager.currentArchitecture,
+            allowUnfree: config.allowUnfree,
+            useDeterminateNix: isDeterminate
+        )
+        let content = StoreFlakeGenerator.generateFlakeNix(manifest: manifest, params: params)
+        try content.write(to: config.flakeFileURL, atomically: true, encoding: .utf8)
+    }
+
+    private func runPrivilegedDarwinRebuild(log: @escaping (String) -> Void) throws {
+        let fm = FileManager.default
+        let escapedFlakeRef = ProcessRunner.shellEscape("\(config.flakePath)#\(config.hostName)")
+
+        let command: String
+        if fm.isExecutableFile(atPath: config.darwinRebuildBin) {
+            let escapedRebuild = ProcessRunner.shellEscape(config.darwinRebuildBin)
+            command = "\(escapedRebuild) switch --flake \(escapedFlakeRef)"
+        } else {
+            let escapedNix = ProcessRunner.shellEscape(config.nixBin)
+            command = "\(escapedNix) --extra-experimental-features 'nix-command flakes' run nix-darwin/master#darwin-rebuild -- switch --flake \(escapedFlakeRef)"
+        }
+
+        try ProcessRunner.runPrivilegedShell(command: command, log: log)
+    }
+}
