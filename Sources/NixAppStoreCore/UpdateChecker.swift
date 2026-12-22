@@ -241,6 +241,7 @@ public final class UpdateChecker {
         let home = fm.homeDirectoryForCurrentUser.path
         let appDirs = [
             "/Applications/Nix Apps",
+            SystemUpdater.userProfile.appendingPathComponent("Applications").path,
             "\(home)/Applications/Home Manager Apps"
         ]
 

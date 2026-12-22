@@ -10,6 +10,10 @@ The native macOS App Store for **Determinate Nix** and **nix-darwin**.
 - **Background Update Notifications**: Periodically checks your flake in an isolated temporary directory without touching your real `flake.lock`, then sends native macOS notifications with a 1-click **Update All** action.
 - **Custom Protocol Handler (`nix-app-store://`)**: Lets app landing pages offer a **"Download with Nix App Store"** button that opens a confirmation sheet in Nix App Store before installing.
 
+The store locks dependencies as the signed-in user before requesting administrator access. Failed installs and removals restore the previous lock alongside the manifest and flake.
+
+When a managed store flake is separate from an existing `/etc/nix-darwin/flake.nix`, the store builds the nix-darwin applications output under `~/Applications/Nix App Store Apps/Applications`. This preserves the system configuration. This mode exposes GUI bundles only and does not add commands to the system path.
+
 ## `nix-app-store://` Protocol Specification
 
 Embed a "Download with Nix App Store" link on any app's landing page:

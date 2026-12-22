@@ -111,7 +111,7 @@ public final class EnvironmentManager {
     }
 
     /// Bootstraps nix-darwin on macOS using either existing `darwin-rebuild` or
-    /// `nix run nix-darwin/master#darwin-rebuild -- switch --flake <path>#<host>`.
+    /// `nix run nix-darwin/master#darwin-rebuild -- switch --no-update-lock-file --flake <path>#<host>`.
     public func bootstrapNixDarwin(
         config: AppConfig,
         log: @escaping (String) -> Void
@@ -127,23 +127,11 @@ public final class EnvironmentManager {
             log: log
         )
 
-        let flakeRef = ProcessRunner.shellEscape("\(config.flakePath)#\(config.hostName)")
-        let fm = FileManager.default
-        let cmd: String
-
-        if fm.isExecutableFile(atPath: config.darwinRebuildBin) {
-            log("Running darwin-rebuild switch --flake \(config.flakePath)#\(config.hostName)...")
-            cmd = "\(ProcessRunner.shellEscape(config.darwinRebuildBin)) switch --flake \(flakeRef)"
-        } else {
-            log("Bootstrapping nix-darwin for the first time via nix run nix-darwin/master#darwin-rebuild...")
-            let nixBin = fm.isExecutableFile(atPath: config.nixBin)
-                ? config.nixBin
-                : "/nix/var/nix/profiles/default/bin/nix"
-            cmd = "\(ProcessRunner.shellEscape(nixBin)) --extra-experimental-features 'nix-command flakes' run nix-darwin/master#darwin-rebuild -- switch --flake \(flakeRef)"
+        let updater = SystemUpdater(config: config)
+        guard !updater.usesUserApplications() else {
+            throw ProcessError("A separate /etc/nix-darwin configuration exists. Install apps directly or select the system flake in Setup.")
         }
-
-        log("Requesting Touch ID / administrator authorization...")
-        try ProcessRunner.runPrivilegedShell(command: cmd, log: log)
+        try updater.applyConfiguration(log: log)
         log("nix-darwin bootstrap complete.")
     }
 }

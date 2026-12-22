@@ -3,6 +3,7 @@ import Foundation
 public struct ManifestSnapshot: Sendable {
     public let manifestData: Data?
     public let flakeData: Data?
+    public let lockData: Data?
 }
 
 public enum ManifestError: LocalizedError, Equatable {
@@ -57,15 +58,41 @@ public final class StoreManifestManager {
         try data.write(to: manifestURL, options: .atomic)
     }
 
-    public func takeSnapshot() -> ManifestSnapshot {
-        ManifestSnapshot(
+    private var lockURL: URL { flakeDirectoryURL.appendingPathComponent("flake.lock") }
+
+    // Older bootstrap runs let root create the lock in the user's managed directory.
+    func prepareManagedLock() throws {
+        let fm = FileManager.default
+        guard StoreFlakeGenerator.isManagedStoreFlake(at: flakeURL),
+              fm.fileExists(atPath: lockURL.path),
+              !fm.isWritableFile(atPath: lockURL.path) else { return }
+        let attrs = try fm.attributesOfItem(atPath: lockURL.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              attrs[.ownerAccountID] as? Int == 0,
+              try fm.attributesOfItem(atPath: flakeDirectoryURL.path)[.ownerAccountID] as? Int == Int(getuid())
+        else { return }
+        let bytes = try Data(contentsOf: lockURL)
+        try bytes.write(to: lockURL, options: .atomic)
+    }
+
+    public func takeSnapshot() throws -> ManifestSnapshot {
+        let lock = FileManager.default.fileExists(atPath: lockURL.path) ? try Data(contentsOf: lockURL) : nil
+        return ManifestSnapshot(
             manifestData: try? Data(contentsOf: manifestURL),
-            flakeData: try? Data(contentsOf: flakeURL)
+            flakeData: try? Data(contentsOf: flakeURL),
+            lockData: lock
         )
     }
 
     public func restoreSnapshot(_ snapshot: ManifestSnapshot) {
         let fm = FileManager.default
+        if let lock = snapshot.lockData {
+            if (try? Data(contentsOf: lockURL)) != lock {
+                try? lock.write(to: lockURL, options: .atomic)
+            }
+        } else {
+            try? fm.removeItem(at: lockURL)
+        }
         if let manifestData = snapshot.manifestData {
             try? manifestData.write(to: manifestURL, options: .atomic)
         } else {

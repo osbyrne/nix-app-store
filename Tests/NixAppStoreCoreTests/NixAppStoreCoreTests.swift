@@ -91,6 +91,37 @@ final class NixAppStoreCoreTests: XCTestCase {
 
     // MARK: - Manifest & Flake Generator Tests
 
+    func testManagedAppsPreserveSeparateSystemFlake() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let config = AppConfig(flakePath: dir.path, hostName: "water")
+        try EnvironmentManager().initializeStoreFlake(config: config, useDeterminateNix: true) { _ in }
+        defer { try? fm.removeItem(at: dir) }
+        let updater = SystemUpdater(config: config)
+        let system = dir.appendingPathComponent("system.nix")
+        XCTAssertFalse(updater.usesUserApplications(systemFlake: system))
+        try fm.createSymbolicLink(at: system, withDestinationURL: config.flakeFileURL)
+        XCTAssertFalse(updater.usesUserApplications(systemFlake: system))
+        try fm.removeItem(at: system)
+        try Data("{}".utf8).write(to: system)
+        XCTAssertTrue(updater.usesUserApplications(systemFlake: system))
+        try Data("{}".utf8).write(to: config.flakeFileURL)
+        XCTAssertFalse(updater.usesUserApplications(systemFlake: system))
+    }
+
+    func testRollbackRemovesNewLock() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let manager = StoreManifestManager(flakeDirectoryURL: dir)
+        let snapshot = try manager.takeSnapshot()
+        let lock = dir.appendingPathComponent("flake.lock")
+        try Data("new".utf8).write(to: lock)
+        manager.restoreSnapshot(snapshot)
+        XCTAssertFalse(fm.fileExists(atPath: lock.path))
+    }
+
     func testManifestAddRemoveAndRollback() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("nix-app-store-test-\(UUID().uuidString)", isDirectory: true)
@@ -106,7 +137,10 @@ final class NixAppStoreCoreTests: XCTestCase {
         // Adding duplicate should fail
         XCTAssertThrowsError(try manager.addApp(from: req1))
 
-        let snapshot = manager.takeSnapshot()
+        let lock = tempDir.appendingPathComponent("flake.lock")
+        try Data("original".utf8).write(to: lock)
+        let snapshot = try manager.takeSnapshot()
+        try Data("changed".utf8).write(to: lock)
 
         let req2 = InstallRequest(
             displayName: "My Tool",
@@ -120,6 +154,7 @@ final class NixAppStoreCoreTests: XCTestCase {
 
         // Rollback restores snapshot
         manager.restoreSnapshot(snapshot)
+        XCTAssertEqual(try Data(contentsOf: lock), Data("original".utf8))
         let restored = manager.loadManifest()
         XCTAssertEqual(restored.apps.count, 1)
         XCTAssertEqual(restored.apps.first?.id, "nixpkgs:raycast")
