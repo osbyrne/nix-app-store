@@ -83,6 +83,11 @@ const fetchLatestRelease = (): Effect.Effect<LatestReleaseInfo> =>
     }),
   }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
 
+const prefersMarkdown = (request: Request): boolean => {
+  const accept = request.headers.get("accept") ?? "";
+  return accept.includes("text/markdown") && !accept.includes("text/html");
+};
+
 const handleRequest = (request: Request, env: Env) =>
   Effect.gen(function* () {
     const url = new URL(request.url);
@@ -112,6 +117,25 @@ const handleRequest = (request: Request, env: Env) =>
           Location: release.dmgUrl,
           "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}`,
         },
+      });
+    }
+
+    if (
+      url.pathname === "/publish.md" ||
+      ((url.pathname === "/publish" || url.pathname === "/publish/") &&
+        prefersMarkdown(request))
+    ) {
+      const mdUrl = new URL("/publish.md", url.origin);
+      const assetRes = yield* Effect.tryPromise({
+        try: () => env.ASSETS.fetch(new Request(mdUrl, request)),
+        catch: () => new Response("Not Found", { status: 404 }),
+      });
+      const headers = new Headers(assetRes.headers);
+      headers.set("Content-Type", "text/markdown; charset=utf-8");
+      headers.set("Vary", "Accept");
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        headers,
       });
     }
 

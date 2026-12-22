@@ -4,7 +4,13 @@ const site = "https://nixappstore.osbyrne.workers.dev";
 const files = new Bun.Glob("**/*").scanSync({ cwd: "dist", onlyFiles: true });
 
 for (const path of files) {
-  const url = new URL(path === "index.html" ? "/" : path, site);
+  const routePath =
+    path === "index.html"
+      ? "/"
+      : path.endsWith("/index.html")
+        ? `/${path.slice(0, -"/index.html".length)}`
+        : `/${path}`;
+  const url = new URL(routePath, site);
   const expected = await Bun.file(`dist/${path}`).bytes();
   for (let attempt = 1; attempt <= 8; attempt++) {
     try {

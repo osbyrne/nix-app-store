@@ -181,3 +181,49 @@ export const CheckIcon = <M>(h: Html.H<M>, size = 14) =>
       "aria-hidden": "true",
     })
     .children(h.path.attr("d", "M20 6 9 17l-5-5"));
+
+export const PlayIcon = <M>(h: Html.H<M>, size = 16) =>
+  h.svg
+    .attrs({
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 24 24",
+      fill: "currentColor",
+      "aria-hidden": "true",
+    })
+    .children(h.path.attr("d", "M6.5 4.8a1 1 0 0 1 1.52-.85l11.2 7.2a1 1 0 0 1 0 1.7l-11.2 7.2a1 1 0 0 1-1.52-.85V4.8Z"));
+
+export const ArrowRightIcon = <M>(h: Html.H<M>, size = 16) =>
+  h.svg
+    .attrs({
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2.1",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.path.attr("d", "M5 12h14"),
+      h.path.attr("d", "m13 5 7 7-7 7"),
+    );
+
+export const BookIcon = <M>(h: Html.H<M>, size = 16) =>
+  h.svg
+    .attrs({
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "1.9",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.path.attr("d", "M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"),
+    );

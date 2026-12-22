@@ -1,8 +1,10 @@
 import * as stylex from "@stylexjs/stylex";
 
 const mobile = "@media (max-width: 720px)";
+const compactMobile = "@media (max-width: 380px)";
 const dark = "@media (prefers-color-scheme: dark)";
-const motion = "@media (prefers-reduced-motion: no-preference)";
+const desktopMotion =
+  "@media (prefers-reduced-motion: no-preference) and (min-width: 721px)";
 
 const flatten = stylex.keyframes({
   from: {
@@ -19,6 +21,8 @@ export const styles = stylex.create({
   root: {
     position: "relative",
     minHeight: "100vh",
+    width: "100%",
+    overflowX: "clip",
     isolation: "isolate",
     color: {
       default: "#121524",
@@ -61,27 +65,55 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: {
+      default: "16px",
+      [mobile]: "10px",
+      [compactMobile]: "8px",
+    },
     maxWidth: "1120px",
     margin: "0 auto",
     padding: {
       default: "24px",
-      [mobile]: "18px",
+      [mobile]: "16px",
+      [compactMobile]: "14px 12px",
     },
     boxSizing: "border-box",
   },
   brand: {
     display: "inline-flex",
     alignItems: "center",
-    gap: "10px",
+    gap: {
+      default: "10px",
+      [mobile]: "8px",
+      [compactMobile]: "6px",
+    },
     fontWeight: 700,
-    fontSize: "20px",
+    fontSize: {
+      default: "20px",
+      [mobile]: "16.5px",
+      [compactMobile]: "15px",
+    },
     letterSpacing: "-0.04em",
+    whiteSpace: "nowrap",
+    flexShrink: 0,
   },
   brandIcon: {
-    width: "36px",
-    height: "36px",
-    borderRadius: "9px",
+    width: {
+      default: "36px",
+      [mobile]: "30px",
+      [compactMobile]: "26px",
+    },
+    height: {
+      default: "36px",
+      [mobile]: "30px",
+      [compactMobile]: "26px",
+    },
+    borderRadius: {
+      default: "9px",
+      [mobile]: "8px",
+    },
     display: "block",
+    flexShrink: 0,
     filter: "drop-shadow(0 4px 10px rgba(20, 42, 110, 0.22))",
   },
   nav: {
@@ -89,16 +121,30 @@ export const styles = stylex.create({
     alignItems: "center",
     gap: {
       default: "26px",
-      [mobile]: "14px",
+      [mobile]: "12px",
+      [compactMobile]: "9px",
     },
-    fontSize: "14px",
+    fontSize: {
+      default: "14px",
+      [mobile]: "13.5px",
+      [compactMobile]: "12.5px",
+    },
     fontWeight: 500,
+    flexShrink: 0,
   },
   navLink: {
+    whiteSpace: "nowrap",
     textDecoration: {
       default: "none",
       ":hover": "underline",
     },
+  },
+  navLinkActive: {
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#7ebae4",
+    },
+    fontWeight: 650,
   },
   navLinkMobileHide: {
     display: {
@@ -118,7 +164,7 @@ export const styles = stylex.create({
   },
   title: {
     margin: "0",
-    fontSize: "clamp(44px, 7.2vw, 90px)",
+    fontSize: "clamp(36px, 7.2vw, 90px)",
     lineHeight: 0.96,
     letterSpacing: "-0.055em",
     fontWeight: 700,
@@ -146,6 +192,7 @@ export const styles = stylex.create({
     alignItems: "center",
     justifyContent: "center",
     gap: "12px",
+    maxWidth: "100%",
   },
   primaryDownloadPill: {
     display: "inline-flex",
@@ -153,6 +200,7 @@ export const styles = stylex.create({
     justifyContent: "center",
     gap: "10px",
     minHeight: "52px",
+    maxWidth: "100%",
     padding: "0 22px",
     borderRadius: "999px",
     fontSize: "15px",
@@ -187,6 +235,7 @@ export const styles = stylex.create({
     justifyContent: "center",
     gap: "8px",
     margin: "4px 0 0",
+    maxWidth: "100%",
     fontSize: "13.5px",
     color: {
       default: "#4a536e",
@@ -294,6 +343,7 @@ export const styles = stylex.create({
     justifyContent: "center",
     gap: "8px",
     minHeight: "52px",
+    maxWidth: "100%",
     padding: "0 20px",
     borderRadius: "999px",
     fontSize: "14px",
@@ -326,7 +376,7 @@ export const styles = stylex.create({
     transformOrigin: "center 75%",
     animationName: {
       default: "none",
-      [motion]: { "@supports (animation-timeline: scroll())": flatten },
+      [desktopMotion]: { "@supports (animation-timeline: scroll())": flatten },
     },
     animationTimeline: "scroll(root block)",
     animationRangeEnd: "min(34vh, 340px)",
@@ -336,7 +386,10 @@ export const styles = stylex.create({
     position: "relative",
     width: "min(980px, 94%)",
     margin: "0 auto",
-    borderRadius: "20px",
+    borderRadius: {
+      default: "20px",
+      [mobile]: "16px",
+    },
     overflow: "hidden",
     backgroundColor: "#1d1f24",
     color: "#f2f4f8",
@@ -395,7 +448,10 @@ export const styles = stylex.create({
   },
   windowWorkspace: {
     display: "flex",
-    minHeight: "480px",
+    minHeight: {
+      default: "480px",
+      [mobile]: "auto",
+    },
     flexDirection: {
       default: "row",
       [mobile]: "column",
@@ -409,7 +465,7 @@ export const styles = stylex.create({
     flexShrink: 0,
     padding: {
       default: "14px 10px",
-      [mobile]: "10px",
+      [mobile]: "8px",
     },
     backgroundColor: "rgba(255, 255, 255, 0.03)",
     borderRightWidth: {
@@ -429,8 +485,14 @@ export const styles = stylex.create({
       default: "column",
       [mobile]: "row",
     },
-    gap: "4px",
-    overflowX: "auto",
+    flexWrap: {
+      default: "nowrap",
+      [mobile]: "wrap",
+    },
+    gap: {
+      default: "4px",
+      [mobile]: "4px",
+    },
     boxSizing: "border-box",
   },
   sidebarBtn: {
@@ -441,19 +503,28 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "8px",
+    gap: {
+      default: "8px",
+      [mobile]: "5px",
+    },
     width: {
       default: "100%",
       [mobile]: "auto",
     },
-    padding: "8px 11px",
+    padding: {
+      default: "8px 11px",
+      [mobile]: "6px 8px",
+    },
     borderRadius: "9px",
     backgroundColor: {
       default: "transparent",
       ":hover": "rgba(255, 255, 255, 0.06)",
     },
     color: "#cfd5e2",
-    fontSize: "13px",
+    fontSize: {
+      default: "13px",
+      [mobile]: "12px",
+    },
     fontWeight: 500,
     textAlign: "left",
     flexShrink: 0,
@@ -560,7 +631,7 @@ export const styles = stylex.create({
     display: "grid",
     gridTemplateColumns: {
       default: "repeat(2, minmax(0, 1fr))",
-      [mobile]: "1fr",
+      [mobile]: "minmax(0, 1fr)",
     },
     gap: "10px",
   },
@@ -574,6 +645,7 @@ export const styles = stylex.create({
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: "rgba(255, 255, 255, 0.08)",
+    minWidth: 0,
     boxSizing: "border-box",
   },
   appIconBox: {
@@ -687,25 +759,35 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
+    flexWrap: "wrap",
+    gap: "10px 12px",
     padding: "11px 14px",
     borderRadius: "11px",
     backgroundColor: "#272a31",
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: "rgba(255, 255, 255, 0.08)",
+    minWidth: 0,
+    boxSizing: "border-box",
   },
   listRowLeft: {
     display: "flex",
     alignItems: "center",
     gap: "10px",
     minWidth: 0,
+    flexGrow: 1,
+  },
+  listRowText: {
+    minWidth: 0,
+    flexGrow: 1,
   },
   versionDelta: {
     fontSize: "12px",
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     color: "#7dd3fc",
+    whiteSpace: "nowrap",
+    flexShrink: 0,
   },
   manifestBox: {
     margin: "4px 0 0",
@@ -720,19 +802,27 @@ export const styles = stylex.create({
     lineHeight: 1.55,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    maxWidth: "100%",
+    boxSizing: "border-box",
     overflowX: "auto",
   },
   statusGood: {
     color: "#4ade80",
     fontSize: "12px",
     fontWeight: 600,
+    whiteSpace: "nowrap",
+    flexShrink: 0,
   },
   activityBar: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
-    padding: "9px 16px",
+    flexWrap: "wrap",
+    gap: "6px 12px",
+    padding: {
+      default: "9px 16px",
+      [mobile]: "9px 14px",
+    },
     backgroundColor: "#181a1f",
     borderTopWidth: 1,
     borderTopStyle: "solid",
@@ -744,6 +834,13 @@ export const styles = stylex.create({
     display: "inline-flex",
     alignItems: "center",
     gap: "8px",
+    minWidth: 0,
+    flexGrow: 1,
+    overflowWrap: "anywhere",
+  },
+  activityCount: {
+    whiteSpace: "nowrap",
+    flexShrink: 0,
   },
   statusDot: {
     width: "8px",
@@ -802,10 +899,13 @@ export const styles = stylex.create({
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     color: "#dbe2f2",
+    minWidth: 0,
+    overflowWrap: "anywhere",
   },
   sheetActions: {
     display: "flex",
     justifyContent: "flex-end",
+    flexWrap: "wrap",
     gap: "8px",
   },
   sheetCancel: {
@@ -878,10 +978,13 @@ export const styles = stylex.create({
     display: "grid",
     gridTemplateColumns: {
       default: "repeat(2, minmax(0, 1fr))",
-      [mobile]: "1fr",
+      [mobile]: "minmax(0, 1fr)",
     },
     columnGap: "44px",
-    rowGap: "32px",
+    rowGap: {
+      default: "32px",
+      [mobile]: "24px",
+    },
     maxWidth: "860px",
     margin: "0 auto",
   },
@@ -889,6 +992,7 @@ export const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: "6px",
+    minWidth: 0,
   },
   featureTextTitle: {
     margin: "0",
@@ -915,7 +1019,7 @@ export const styles = stylex.create({
     display: "grid",
     gridTemplateColumns: {
       default: "repeat(2, minmax(0, 1fr))",
-      [mobile]: "1fr",
+      [mobile]: "minmax(0, 1fr)",
     },
     gap: "16px",
   },
@@ -923,8 +1027,16 @@ export const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: "14px",
-    padding: "24px",
-    borderRadius: "20px",
+    minWidth: 0,
+    width: "100%",
+    padding: {
+      default: "24px",
+      [mobile]: "18px 16px",
+    },
+    borderRadius: {
+      default: "20px",
+      [mobile]: "18px",
+    },
     backgroundColor: {
       default: "#ffffff",
       [dark]: "#14192a",
@@ -943,14 +1055,17 @@ export const styles = stylex.create({
   },
   cardHeader: {
     display: "flex",
-    alignItems: "flex-start",
+    alignItems: "center",
     justifyContent: "space-between",
-    gap: "12px",
+    flexWrap: "wrap",
+    gap: "10px 12px",
   },
   cardTitleGroup: {
     display: "flex",
     alignItems: "center",
     gap: "12px",
+    minWidth: 0,
+    flexGrow: 1,
   },
   cardIcon: {
     display: "inline-flex",
@@ -1014,12 +1129,23 @@ export const styles = stylex.create({
   protocolWrap: {
     display: "grid",
     gridTemplateColumns: {
-      default: "1fr 1fr",
-      [mobile]: "1fr",
+      default: "repeat(2, minmax(0, 1fr))",
+      [mobile]: "minmax(0, 1fr)",
     },
-    gap: "22px",
-    padding: "26px",
-    borderRadius: "22px",
+    gap: {
+      default: "22px",
+      [mobile]: "18px",
+    },
+    width: "100%",
+    minWidth: 0,
+    padding: {
+      default: "26px",
+      [mobile]: "18px 16px",
+    },
+    borderRadius: {
+      default: "22px",
+      [mobile]: "18px",
+    },
     backgroundColor: {
       default: "#ffffff",
       [dark]: "#14192a",
@@ -1044,6 +1170,8 @@ export const styles = stylex.create({
   },
   modeRow: {
     display: "inline-flex",
+    flexWrap: "wrap",
+    maxWidth: "100%",
     padding: "4px",
     borderRadius: "11px",
     backgroundColor: {
@@ -1052,16 +1180,24 @@ export const styles = stylex.create({
     },
     gap: "4px",
     alignSelf: "flex-start",
+    boxSizing: "border-box",
   },
   modeBtn: {
     appearance: "none",
     borderStyle: "none",
     cursor: "pointer",
     fontFamily: "inherit",
-    padding: "6px 12px",
+    padding: {
+      default: "6px 12px",
+      [mobile]: "6px 10px",
+    },
     borderRadius: "8px",
-    fontSize: "13px",
+    fontSize: {
+      default: "13px",
+      [mobile]: "12.5px",
+    },
     fontWeight: 600,
+    whiteSpace: "nowrap",
     backgroundColor: "transparent",
     color: {
       default: "#4c546e",
@@ -1119,7 +1255,12 @@ export const styles = stylex.create({
     alignItems: "flex-start",
     justifyContent: "center",
     gap: "12px",
-    padding: "18px",
+    minWidth: 0,
+    maxWidth: "100%",
+    padding: {
+      default: "18px",
+      [mobile]: "14px",
+    },
     borderRadius: "14px",
     backgroundColor: {
       default: "#f4f7ff",
@@ -1131,6 +1272,7 @@ export const styles = stylex.create({
       default: "#dde5f8",
       [dark]: "#222b47",
     },
+    boxSizing: "border-box",
   },
   previewLabel: {
     fontSize: "11.5px",
@@ -1146,14 +1288,22 @@ export const styles = stylex.create({
     display: "inline-flex",
     alignItems: "center",
     gap: "9px",
-    padding: "11px 18px",
+    maxWidth: "100%",
+    padding: {
+      default: "11px 18px",
+      [mobile]: "10px 14px",
+    },
     borderRadius: "12px",
     backgroundImage: "linear-gradient(135deg, #007aff, #3b5bfd)",
     color: "#ffffff",
-    fontSize: "14px",
+    fontSize: {
+      default: "14px",
+      [mobile]: "13.5px",
+    },
     fontWeight: 600,
     textDecoration: "none",
     boxShadow: "0 8px 22px rgba(0, 122, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.3)",
+    boxSizing: "border-box",
   },
 
   /* Command & Code Boxes */
@@ -1161,6 +1311,9 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     gap: "8px",
+    width: "100%",
+    minWidth: 0,
+    maxWidth: "100%",
     padding: "8px 8px 8px 12px",
     borderRadius: "11px",
     backgroundColor: {
@@ -1226,17 +1379,23 @@ export const styles = stylex.create({
   },
   codeBlockWrap: {
     position: "relative",
+    width: "100%",
+    minWidth: 0,
+    maxWidth: "100%",
     borderRadius: "12px",
     backgroundColor: "#0e1220",
     borderWidth: 1,
     borderStyle: "solid",
     borderColor: "rgba(126, 186, 228, 0.16)",
     overflow: "hidden",
+    boxSizing: "border-box",
   },
   codeBlockHeader: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: "8px",
     padding: "8px 12px",
     borderBottomWidth: 1,
     borderBottomStyle: "solid",
@@ -1248,12 +1407,20 @@ export const styles = stylex.create({
   },
   codeBlockPre: {
     margin: "0",
-    padding: "14px",
+    padding: {
+      default: "14px",
+      [mobile]: "12px",
+    },
     color: "#dce5ff",
-    fontSize: "12.5px",
+    fontSize: {
+      default: "12.5px",
+      [mobile]: "12px",
+    },
     lineHeight: 1.65,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    maxWidth: "100%",
+    boxSizing: "border-box",
     overflowX: "auto",
   },
   cardActions: {
@@ -1332,6 +1499,10 @@ export const styles = stylex.create({
     padding: "18px 0",
   },
   summary: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "14px",
     cursor: "pointer",
     listStyle: "none",
     fontWeight: 600,
@@ -1344,7 +1515,7 @@ export const styles = stylex.create({
         default: '"+"',
         [stylex.when.ancestor(":is([open])")]: '"\u2212"',
       },
-      float: "right",
+      flexShrink: 0,
     },
     marginBottom: {
       default: 0,
@@ -1357,6 +1528,8 @@ export const styles = stylex.create({
     fontSize: "0.9em",
     padding: "2px 6px",
     borderRadius: "6px",
+    overflowWrap: "anywhere",
+    wordBreak: "break-word",
     backgroundColor: {
       default: "#edf1fb",
       [dark]: "#1c233b",
@@ -1433,5 +1606,431 @@ export const styles = stylex.create({
     objectFit: "cover",
     display: "block",
     flexShrink: 0,
+  },
+
+  /* =========================================================
+     DEMO PAGE (/demo) - Silent Video Placeholder
+     ========================================================= */
+  pageHero: {
+    textAlign: "center",
+    maxWidth: "780px",
+    margin: "0 auto",
+    padding: {
+      default: "32px 20px 28px",
+      [mobile]: "18px 16px 20px",
+    },
+    boxSizing: "border-box",
+  },
+  pageEyebrow: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "7px",
+    padding: "5px 12px",
+    borderRadius: "999px",
+    fontSize: "12.5px",
+    fontWeight: 600,
+    letterSpacing: "0.01em",
+    marginBottom: "16px",
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#9cc3ff",
+    },
+    backgroundColor: {
+      default: "rgba(255, 255, 255, 0.78)",
+      [dark]: "rgba(22, 34, 68, 0.82)",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "rgba(37, 99, 235, 0.18)",
+      [dark]: "rgba(126, 186, 228, 0.25)",
+    },
+  },
+  pageTitle: {
+    margin: "0",
+    fontSize: "clamp(34px, 5.4vw, 62px)",
+    lineHeight: 1.02,
+    letterSpacing: "-0.048em",
+    fontWeight: 700,
+  },
+  pageIntro: {
+    margin: "16px auto 0",
+    maxWidth: "600px",
+    fontSize: "clamp(15.5px, 1.45vw, 18.5px)",
+    lineHeight: 1.55,
+    color: {
+      default: "#3d455e",
+      [dark]: "#c4cde6",
+    },
+  },
+  demoNextHintBtn: {
+    appearance: "none",
+    cursor: "pointer",
+    fontFamily: "inherit",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    padding: "7px 13px",
+    borderRadius: "999px",
+    fontSize: "12.5px",
+    fontWeight: 600,
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#9cc3ff",
+    },
+    backgroundColor: {
+      default: "#eef3ff",
+      [dark]: "#1b2848",
+      ":hover": {
+        default: "#e0eaff",
+        [dark]: "#24355e",
+      },
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "rgba(37, 99, 235, 0.2)",
+      [dark]: "rgba(126, 186, 228, 0.24)",
+    },
+  },
+  demoVideoWrap: {
+    width: "min(960px, 94%)",
+    margin: "0 auto",
+    boxSizing: "border-box",
+  },
+  demoVideoBox: {
+    aspectRatio: "16 / 9",
+    width: "100%",
+    borderRadius: {
+      default: "22px",
+      [mobile]: "16px",
+    },
+    padding: {
+      default: "32px",
+      [mobile]: "20px",
+    },
+    backgroundColor: "#141822",
+    backgroundImage:
+      "radial-gradient(ellipse 75% 60% at 50% 0%, rgba(59, 130, 246, 0.2), transparent 72%)",
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "rgba(148, 163, 184, 0.34)",
+    boxShadow: "0 30px 64px -20px rgba(12, 22, 60, 0.48)",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    textAlign: "center",
+    gap: "12px",
+    boxSizing: "border-box",
+    colorScheme: "dark",
+  },
+  demoVideoPlayBadge: {
+    width: "60px",
+    height: "60px",
+    borderRadius: "999px",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(59, 130, 246, 0.2)",
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: "rgba(96, 165, 250, 0.42)",
+    color: "#93c5fd",
+    paddingLeft: "3px",
+    boxSizing: "border-box",
+  },
+  demoVideoTitle: {
+    margin: "0",
+    fontSize: "clamp(17px, 2vw, 21px)",
+    fontWeight: 650,
+    letterSpacing: "-0.02em",
+    color: "#f8fafc",
+  },
+  demoVideoCaption: {
+    margin: "0",
+    maxWidth: "460px",
+    fontSize: "13.5px",
+    lineHeight: 1.55,
+    color: "#94a3b8",
+  },
+  demoVideoCode: {
+    fontFamily:
+      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    fontSize: "0.92em",
+    padding: "2px 6px",
+    borderRadius: "6px",
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    color: "#e2e8f0",
+  },
+  demoEndCta: {
+    width: "min(980px, 94%)",
+    margin: {
+      default: "56px auto 52px",
+      [mobile]: "36px auto 40px",
+    },
+    padding: {
+      default: "36px 28px",
+      [mobile]: "24px 18px",
+    },
+    borderRadius: "24px",
+    textAlign: "center",
+    backgroundColor: {
+      default: "#ffffff",
+      [dark]: "#14192a",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#dde4f5",
+      [dark]: "#263152",
+    },
+    boxShadow: {
+      default: "0 20px 48px -24px rgba(20, 28, 72, 0.28)",
+      [dark]: "0 20px 48px -20px rgba(0, 0, 0, 0.72)",
+    },
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: "14px",
+    boxSizing: "border-box",
+  },
+  demoEndHeading: {
+    margin: "0",
+    fontSize: "clamp(24px, 3.4vw, 34px)",
+    lineHeight: 1.1,
+    letterSpacing: "-0.04em",
+    fontWeight: 700,
+  },
+  demoEndSub: {
+    margin: "0",
+    maxWidth: "540px",
+    fontSize: "15.5px",
+    lineHeight: 1.55,
+    color: {
+      default: "#4c546e",
+      [dark]: "#aeb8d6",
+    },
+  },
+
+  /* =========================================================
+     PUBLISH PAGE (/publish) - Developer & LLM-Readable Guide
+     ========================================================= */
+  docContainer: {
+    width: "min(920px, 94%)",
+    margin: "0 auto 64px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "28px",
+    minWidth: 0,
+    boxSizing: "border-box",
+  },
+  llmCallout: {
+    padding: {
+      default: "18px 20px",
+      [mobile]: "16px",
+    },
+    borderRadius: "18px",
+    backgroundColor: {
+      default: "rgba(255, 255, 255, 0.88)",
+      [dark]: "rgba(20, 27, 48, 0.9)",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "rgba(37, 99, 235, 0.24)",
+      [dark]: "rgba(96, 165, 250, 0.28)",
+    },
+    boxShadow: "0 12px 30px -20px rgba(37, 99, 235, 0.28)",
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "14px",
+    boxSizing: "border-box",
+  },
+  llmCalloutText: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "3px",
+    minWidth: 0,
+    flexGrow: 1,
+  },
+  llmCalloutTitle: {
+    fontSize: "14.5px",
+    fontWeight: 650,
+    color: {
+      default: "#121524",
+      [dark]: "#f4f6ff",
+    },
+  },
+  llmCalloutSub: {
+    fontSize: "13.5px",
+    color: {
+      default: "#4c546e",
+      [dark]: "#aeb8d6",
+    },
+  },
+  llmActions: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "8px",
+  },
+  docSection: {
+    width: "100%",
+    minWidth: 0,
+    padding: {
+      default: "28px",
+      [mobile]: "18px 16px",
+    },
+    borderRadius: "20px",
+    backgroundColor: {
+      default: "#ffffff",
+      [dark]: "#14192a",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#e2e6f2",
+      [dark]: "#242c47",
+    },
+    boxShadow: {
+      default: "0 14px 34px -24px rgba(20, 28, 72, 0.22)",
+      [dark]: "0 14px 34px -18px rgba(0, 0, 0, 0.68)",
+    },
+    display: "flex",
+    flexDirection: "column",
+    gap: "14px",
+    boxSizing: "border-box",
+  },
+  docH2: {
+    margin: "0",
+    fontSize: "clamp(21px, 2.4vw, 26px)",
+    lineHeight: 1.18,
+    letterSpacing: "-0.03em",
+    fontWeight: 700,
+    color: {
+      default: "#121524",
+      [dark]: "#f4f6ff",
+    },
+  },
+  docH3: {
+    margin: "8px 0 0",
+    fontSize: "16.5px",
+    lineHeight: 1.3,
+    letterSpacing: "-0.015em",
+    fontWeight: 650,
+    color: {
+      default: "#1a2035",
+      [dark]: "#e6ecff",
+    },
+  },
+  docParagraph: {
+    margin: "0",
+    fontSize: "15px",
+    lineHeight: 1.65,
+    overflowWrap: "break-word",
+    color: {
+      default: "#444c66",
+      [dark]: "#b6c0db",
+    },
+  },
+  docOrderedList: {
+    margin: "0",
+    paddingLeft: "20px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "10px",
+    fontSize: "14.5px",
+    lineHeight: 1.6,
+    overflowWrap: "break-word",
+    color: {
+      default: "#3d455e",
+      [dark]: "#c0cae4",
+    },
+  },
+  tableWrap: {
+    width: "100%",
+    maxWidth: "100%",
+    overflowX: "auto",
+    borderRadius: "12px",
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#dfe5f3",
+      [dark]: "#242c47",
+    },
+    boxSizing: "border-box",
+  },
+  specTable: {
+    width: "100%",
+    minWidth: "660px",
+    borderCollapse: "collapse",
+    fontSize: "13.5px",
+    textAlign: "left",
+  },
+  specTh: {
+    padding: "10px 12px",
+    fontSize: "12px",
+    fontWeight: 700,
+    textTransform: "uppercase",
+    letterSpacing: "0.04em",
+    backgroundColor: {
+      default: "#f4f7ff",
+      [dark]: "#0e1322",
+    },
+    color: {
+      default: "#4c546e",
+      [dark]: "#9faac9",
+    },
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: {
+      default: "#dfe5f3",
+      [dark]: "#242c47",
+    },
+  },
+  specTd: {
+    padding: "11px 12px",
+    verticalAlign: "top",
+    lineHeight: 1.5,
+    color: {
+      default: "#2b3248",
+      [dark]: "#d0d8ef",
+    },
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: {
+      default: "#edf1fa",
+      [dark]: "#1e2640",
+    },
+  },
+  docGrid: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(2, minmax(0, 1fr))",
+      [mobile]: "minmax(0, 1fr)",
+    },
+    gap: "14px",
+  },
+  docMiniCard: {
+    padding: "15px",
+    borderRadius: "13px",
+    backgroundColor: {
+      default: "#f6f8fe",
+      [dark]: "#0e1322",
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "#e2e7f5",
+      [dark]: "#232c47",
+    },
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: 0,
+    boxSizing: "border-box",
   },
 });
