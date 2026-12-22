@@ -210,6 +210,38 @@ final class NixAppStoreCoreTests: XCTestCase {
         }
     }
 
+    func testFlakeBinarySelection() throws {
+        let nix = "/nix/var/nix/profiles/default/bin/nix-instantiate"
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: nix))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manager = StoreManifestManager(flakeDirectoryURL: dir)
+        for (name, output) in [("binary", "default"), ("legacy", "default"), ("named", "custom")] {
+            _ = try manager.addApp(from: InstallRequest(displayName: name, kind: .flake,
+                flakeUrl: "github:example/" + name, outputAttr: output))
+        }
+        let flake = StoreFlakeGenerator.generateFlakeNix(manifest: try manager.readManifest(),
+            params: StoreFlakeParameters(hostName: "test", username: "test", architecture: "aarch64-darwin"))
+        try flake.write(to: manager.flakeURL, atomically: true, encoding: .utf8)
+        let expression = """
+        let
+          result = (import \(manager.flakeURL.path)).outputs {
+            self = {}; nixpkgs = {};
+            nix-darwin.lib.darwinSystem = args: (builtins.head args.modules) { pkgs = {}; lib = {}; };
+            app_example_binary.packages.aarch64-darwin = { default-bin = "binary"; default = throw "compiled"; };
+            app_example_legacy.packages.aarch64-darwin.default = "legacy";
+            app_example_named.packages.aarch64-darwin = { default-bin = throw "wrong"; custom = "custom"; };
+          };
+        in result.darwinConfigurations.test.environment.systemPackages
+        """
+        let result = try ProcessRunner.runCapturingOutput(executable: nix,
+            arguments: ["--eval", "--strict", "--json", "--expr", expression])
+        XCTAssertEqual(result.exitCode, 0, result.stderr)
+        let values = try JSONDecoder().decode([String].self, from: Data(result.stdout.utf8))
+        XCTAssertEqual(values.sorted(), ["binary", "custom", "legacy"])
+    }
+
     // MARK: - Catalog Search JSON Parsing
 
     func testParseNixSearchJSON() throws {

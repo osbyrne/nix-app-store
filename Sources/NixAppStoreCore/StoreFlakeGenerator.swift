@@ -123,12 +123,10 @@ public enum StoreFlakeGenerator {
                             else
                               { };
                         in
-                        if builtins.hasAttr outAttr sysPkgs then
-                          sysPkgs.${outAttr}
-                        else if builtins.hasAttr "default" sysPkgs then
-                          sysPkgs.default
+                        if outAttr == "default" && sysPkgs ? default-bin then
+                          builtins.trace "Using prebuilt ${inputName}#default-bin for ${system}" sysPkgs.default-bin
                         else
-                          null;
+                          sysPkgs.${outAttr} or (throw "Missing package ${outAttr} for ${system}");
 
                       resolvedPackages = builtins.filter (p: p != null) (
                         map (

@@ -56,7 +56,7 @@ public final class SystemUpdater {
                 log("Updated Nix App Store flake.nix.")
             }
 
-            try applyConfiguration(log: log)
+            try applyConfiguration(refreshInputs: request.kind == .flake, log: log)
             log("Successfully installed \(entry.name).")
             return entry
         } catch {
@@ -98,9 +98,19 @@ public final class SystemUpdater {
         }
     }
 
+    private func prepareUpdate() throws {
+        let manager = StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL)
+        try manager.prepareManagedLock()
+        // Upgrade the resolver for users who installed before binary outputs were supported.
+        if StoreFlakeGenerator.isManagedStoreFlake(at: config.flakeFileURL) {
+            let manifest = try manager.readManifest()
+            try writeManagedFlake(manifest: manifest, isDeterminate: true)
+        }
+    }
+
     public func runUpdateAll(log: @escaping (String) -> Void) async throws {
         log("Step 1/2: Running nix flake update in \(config.flakePath)...")
-        try StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL).prepareManagedLock()
+        try prepareUpdate()
         let flakeExit = try ProcessRunner.runStreaming(
             executable: config.nixBin,
             arguments: ["flake", "update"],
@@ -119,7 +129,7 @@ public final class SystemUpdater {
     /// Updates a single flake input (e.g. a custom app's flake input or `nixpkgs`) and switches.
     public func runUpdateInput(_ inputName: String, log: @escaping (String) -> Void) async throws {
         log("Step 1/2: Updating flake input '\(inputName)' in \(config.flakePath)...")
-        try StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL).prepareManagedLock()
+        try prepareUpdate()
         let flakeExit = try ProcessRunner.runStreaming(
             executable: config.nixBin,
             arguments: ["flake", "update", inputName],
@@ -170,20 +180,20 @@ public final class SystemUpdater {
             && systemFlake.resolvingSymlinksInPath() != config.flakeFileURL.resolvingSymlinksInPath()
     }
 
-    private func lockInputs(log: @escaping (String) -> Void) throws {
+    private func lockInputs(refresh: Bool, log: @escaping (String) -> Void) throws {
         try StoreManifestManager(flakeDirectoryURL: config.flakeDirectoryURL).prepareManagedLock()
         log("Locking flake inputs...")
         let status = try ProcessRunner.runStreaming(
-            executable: config.nixBin, arguments: ["flake", "lock"],
+            executable: config.nixBin, arguments: ["flake", "lock"] + (refresh ? ["--refresh"] : []),
             workingDirectory: config.flakeDirectoryURL, log: log)
         guard status == 0 else { throw SystemUpdaterError(message: "Failed to lock flake inputs (exit \(status)).") }
     }
 
-    func applyConfiguration(log: @escaping (String) -> Void) throws {
+    func applyConfiguration(refreshInputs: Bool = false, log: @escaping (String) -> Void) throws {
         let fm = FileManager.default
-        try lockInputs(log: log)
+        try lockInputs(refresh: refreshInputs, log: log)
         if usesUserApplications() {
-            log("Building apps for this user, preserving /etc/nix-darwin...")
+            log("Installing apps for this user, preserving /etc/nix-darwin...")
             let link = Self.userProfile
             try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
             let target = ".#darwinConfigurations.\(config.hostName).config.system.build.applications"

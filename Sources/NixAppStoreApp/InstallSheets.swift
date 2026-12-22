@@ -39,7 +39,7 @@ struct InstallConfirmationSheet: View {
                     detailRow(label: "Flake URL", value: flakeUrl)
                 }
                 if let out = request.outputAttr {
-                    detailRow(label: "Output", value: out)
+                    detailRow(label: "Output", value: out == "default" ? "default-bin if available, otherwise default" : out)
                 }
                 if let source = request.sourceURLString {
                     detailRow(label: "Link", value: source)

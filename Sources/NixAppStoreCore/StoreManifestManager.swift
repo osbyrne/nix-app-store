@@ -39,12 +39,14 @@ public final class StoreManifestManager {
     }
 
     public func loadManifest() -> StoreManifest {
-        guard let data = try? Data(contentsOf: manifestURL) else {
-            return StoreManifest()
-        }
+        (try? readManifest()) ?? StoreManifest()
+    }
+
+    func readManifest() throws -> StoreManifest {
+        let data = try Data(contentsOf: manifestURL)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode(StoreManifest.self, from: data)) ?? StoreManifest()
+        return try decoder.decode(StoreManifest.self, from: data)
     }
 
     public func saveManifest(_ manifest: StoreManifest) throws {

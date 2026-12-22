@@ -14,6 +14,12 @@ The store locks dependencies as the signed-in user before requesting administrat
 
 When a managed store flake is separate from an existing `/etc/nix-darwin/flake.nix`, the store builds the nix-darwin applications output under `~/Applications/Nix App Store Apps/Applications`. This preserves the system configuration. This mode exposes GUI bundles only and does not add commands to the system path.
 
+## Prebuilt apps
+
+For default flake installs, the store prefers `packages.<system>.default-bin` when the publisher provides it. Otherwise it uses `default`, which may require compilation on a cache miss. Named outputs are selected exactly. A failed binary download or checksum mismatch fails the installation without retrying from source.
+
+Publishers can expose a `default-bin` derivation using `stdenvNoCC`, a fixed-hash release download and an intact signed bundle under `$out/Applications`. Keep release URLs and hashes pinned per architecture. See [MacClean's package](https://github.com/osbyrne/macclean/blob/trunk/packaging/macos/prebuilt.nix).
+
 ## `nix-app-store://` Protocol Specification
 
 Embed a "Download with Nix App Store" link on any app's landing page:
