@@ -7,8 +7,12 @@ struct NixAppStoreApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var viewModel = StoreViewModel()
 
+    init() {
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     var body: some Scene {
-        WindowGroup("Nix App Store") {
+        Window("Nix App Store", id: "store") {
             ContentView(viewModel: viewModel)
                 .onAppear {
                     appDelegate.bind(viewModel: viewModel)
