@@ -93,3 +93,11 @@ You can test the `nix-app-store://` protocol directly from Terminal:
   };
 }
 ```
+
+### Release signing
+
+For local releases, install a Developer ID Application certificate with its private key in Keychain. Run `xcrun notarytool store-credentials nix-app-store` once, then `./scripts/package-app.sh`. Set `APPLE_SIGNING_IDENTITY` to the certificate fingerprint if multiple identities match. Use `swift build` for development without distribution credentials.
+
+The GitHub release workflow requires five Actions secrets. Set `APPLE_CERTIFICATE_BASE64` to the base64-encoded password-protected PKCS#12 export of the certificate and private key, and `APPLE_CERTIFICATE_PASSWORD` to its export password. Set `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` for notarization using an app-specific password. Only configure these secrets in a trusted release environment.
+
+Run the Release macOS App workflow manually to verify packaging before tagging. Tag pushes publish the ZIP, DMG and checksums after both the app and disk image pass notarization, ticket validation and Gatekeeper assessment.

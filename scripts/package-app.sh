@@ -14,6 +14,27 @@ if [[ -z "$VERSION" ]]; then
 fi
 VERSION="${VERSION#v}"
 
+PROFILE="${NOTARY_PROFILE:-nix-app-store}"
+IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application}"
+notary_args=(--keychain-profile "$PROFILE")
+if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then
+  notary_args+=(--keychain "$NOTARY_KEYCHAIN")
+fi
+
+notarize() {
+  local result
+  result="$(xcrun notarytool submit "$1" "${notary_args[@]}" --wait --output-format json)"
+  echo "$result"
+  [[ "$(printf '%s' "$result" | plutil -extract status raw -)" == Accepted ]] || return 1
+  xcrun stapler staple "$2"
+  xcrun stapler validate "$2"
+}
+
+if ! security find-identity -v -p codesigning | grep -F 'Developer ID Application:' >/dev/null; then
+  echo "A Developer ID Application certificate and private key are required." >&2
+  exit 1
+fi
+
 echo "==> Building $APP_NAME $VERSION (universal: arm64 + x86_64)..."
 cd "$ROOT_DIR"
 swift build -c release --arch arm64 --arch x86_64
@@ -41,23 +62,22 @@ if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP_DIR/Contents/Info.plist"
 fi
 
-if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-  echo "==> Signing $APP_NAME.app with Developer ID..."
-  codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP_DIR"
-else
-  echo "==> Ad-hoc signing $APP_NAME.app..."
-  codesign --force --deep --sign - "$APP_DIR"
-fi
-
-codesign --verify --deep --strict "$APP_DIR"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_DIR"
+codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$APP_DIR"
 file "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 
 ZIP_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-universal.zip"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/nix-app-store.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$WORK/submission.zip"
+notarize "$WORK/submission.zip" "$APP_DIR"
+spctl --assess --type execute --verbose=4 "$APP_DIR"
+
 echo "==> Creating $ZIP_PATH..."
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
 
-DMG_STAGING="$(mktemp -d "${TMPDIR:-/tmp}/nix-app-store-dmg.XXXXXX")"
-trap 'rm -rf "$DMG_STAGING"' EXIT
+DMG_STAGING="$WORK/image"
+mkdir "$DMG_STAGING"
 cp -R "$APP_DIR" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 
@@ -69,6 +89,11 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$DMG_PATH" >/dev/null
+
+codesign --force --timestamp --sign "$IDENTITY" "$DMG_PATH"
+notarize "$DMG_PATH" "$DMG_PATH"
+codesign --verify --strict "$DMG_PATH"
+spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
 
 echo "==> Generating SHA256SUMS.txt..."
 (
