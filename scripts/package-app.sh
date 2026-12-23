@@ -62,8 +62,9 @@ if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP_DIR/Contents/Info.plist"
 fi
 
-"$ROOT_DIR/scripts/build-updater.sh" "$APP_DIR/Contents/MacOS/mac-app-updater"
-codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_DIR/Contents/MacOS/mac-app-updater"
+CARGO_TARGET_DIR="$ROOT_DIR/.build/updater" "$ROOT_DIR/.build/checkouts/mac-app-updater/build-library.sh" \
+  "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_DIR"
 codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$APP_DIR"
 file "$APP_DIR/Contents/MacOS/$EXEC_NAME"
