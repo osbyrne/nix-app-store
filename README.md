@@ -96,16 +96,16 @@ You can test the `nix-app-store://` protocol directly from Terminal:
 
 ### Release signing
 
-For local releases, install a Developer ID Application certificate with its private key in Keychain. Run `xcrun notarytool store-credentials nix-app-store` once, then `./scripts/package-app.sh`. Set `APPLE_SIGNING_IDENTITY` to the certificate fingerprint if multiple identities match. Use `swift build` for development without distribution credentials.
+The release workflow signs the final universal DMG and ZIP using the repository’s `MAC_APP_UPDATE_KEY` secret and publishes the detached `.sig` files. The updater trusts the Ed25519 public key copied from `update-ed25519.pub` into the installed app. Builds predating that key need a one-time manual upgrade.
 
-The GitHub release workflow requires five Actions secrets. Set `APPLE_CERTIFICATE_BASE64` to the base64-encoded password-protected PKCS#12 export of the certificate and private key, and `APPLE_CERTIFICATE_PASSWORD` to its export password. Set `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` for notarization using an app-specific password. Only configure these secrets in a trusted release environment.
+For notarized builds, configure `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD`. With all five absent, CI uses ad hoc macOS code signing. Partial configuration fails the build. Apple’s first-launch policy applies independently of Ed25519 verification.
 
-Run the Release macOS App workflow manually to verify packaging before tagging. Tag pushes publish the ZIP, DMG and checksums after both the app and disk image pass notarization, ticket validation and Gatekeeper assessment.
+For local packaging, run `APPLE_SIGNING_IDENTITY=- ./scripts/package-app.sh` for an ad hoc build. To notarize, install a Developer ID Application certificate with its private key, run `xcrun notarytool store-credentials nix-app-store` and run `./scripts/package-app.sh`. The separate Ed25519 signing step runs in the release workflow after packaging.
 
 ### Updating the store itself
 
-Open Updates to check the store separately from packages. A standalone app checks the latest stable GitHub release. **Update and restart** verifies the release digest, app identity, version, Developer ID signature and Gatekeeper assessment before replacing the bundle. The enclosing folder must be writable. A Nix-managed app offers **Update via Nix** for its matching active flake input. Reopen it from Nix Apps after the switch. Other Nix profiles remain under their own package manager.
+Open Updates to check the store separately from packages. A standalone app checks the latest stable GitHub release. **Update and restart** verifies the SHA-256 digest and Ed25519 signature before mounting the disk image, then checks app identity, version and macOS code integrity before replacing the bundle. The enclosing folder must be writable. A Nix-managed app offers **Update via Nix** for its matching active flake input. Reopen it from Nix Apps after the switch. Other Nix profiles remain under their own package manager.
 
 Swift Package Manager and Nix pin the same [mac-app-updater](https://github.com/osbyrne/mac-app-updater) revision. Keep the revision in `Package.swift` aligned with `flake.lock` and refresh `Package.resolved` with `swift package resolve`. The app imports the Swift module and calls Rust in process. Release packaging uses rustup to build both architectures. Bare Swift builds need the Rust library inside the app bundle to check for updates.
 
-For a local bundle, run `.build/checkouts/mac-app-updater/build-library.sh "path/to/Nix App Store.app/Contents/Frameworks/libmac_app_updater.dylib"` after building the Swift product. Sign the library before signing the bundle.
+For a local bundle, run `.build/checkouts/mac-app-updater/build-library.sh "path/to/Nix App Store.app/Contents/Frameworks/libmac_app_updater.dylib"` after building the Swift product. Copy `update-ed25519.pub` into `Contents/Resources` and sign the library before signing the bundle.

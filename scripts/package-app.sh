@@ -30,7 +30,7 @@ notarize() {
   xcrun stapler validate "$2"
 }
 
-if ! security find-identity -v -p codesigning | grep -F 'Developer ID Application:' >/dev/null; then
+if [[ "$IDENTITY" != "-" ]] && ! security find-identity -v -p codesigning | grep -F 'Developer ID Application:' >/dev/null; then
   echo "A Developer ID Application certificate and private key are required." >&2
   exit 1
 fi
@@ -53,6 +53,7 @@ APP_DIR="$OUT_DIR/$APP_NAME.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BINARY_PATH" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
+cp "$ROOT_DIR/update-ed25519.pub" "$APP_DIR/Contents/Resources/"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT_DIR/Resources/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -64,17 +65,24 @@ fi
 
 CARGO_TARGET_DIR="$ROOT_DIR/.build/updater" "$ROOT_DIR/.build/checkouts/mac-app-updater/build-library.sh" \
   "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
-codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
-codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP_DIR"
-codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$APP_DIR"
+sign_args=(--force --sign "$IDENTITY")
+if [[ "$IDENTITY" != "-" ]]; then
+  sign_args+=(--options runtime --timestamp)
+fi
+codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+codesign "${sign_args[@]}" "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
 file "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 
 ZIP_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-universal.zip"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nix-app-store.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$WORK/submission.zip"
-notarize "$WORK/submission.zip" "$APP_DIR"
-spctl --assess --type execute --verbose=4 "$APP_DIR"
+if [[ "$IDENTITY" != "-" ]]; then
+  codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$APP_DIR"
+  ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$WORK/submission.zip"
+  notarize "$WORK/submission.zip" "$APP_DIR"
+  spctl --assess --type execute --verbose=4 "$APP_DIR"
+fi
 
 echo "==> Creating $ZIP_PATH..."
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
@@ -93,10 +101,12 @@ hdiutil create \
   -format UDZO \
   "$DMG_PATH" >/dev/null
 
-codesign --force --timestamp --sign "$IDENTITY" "$DMG_PATH"
-notarize "$DMG_PATH" "$DMG_PATH"
-codesign --verify --strict "$DMG_PATH"
-spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
+if [[ "$IDENTITY" != "-" ]]; then
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG_PATH"
+  notarize "$DMG_PATH" "$DMG_PATH"
+  codesign --verify --strict "$DMG_PATH"
+  spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
+fi
 
 echo "==> Generating SHA256SUMS.txt..."
 (

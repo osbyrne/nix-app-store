@@ -13,6 +13,8 @@ let
     version = "0.1.0";
     src = updater;
     cargoBuildFlags = [ "--lib" ];
+    # The CryptoKit interoperability test uses the host Xcode toolchain.
+    checkFlags = [ "--skip=cryptokit_signatures_interoperate_and_are_isolated_per_app" ];
     installPhase = ''
       mkdir -p "$out/lib"
       cp target/*/release/libmac_app_updater.dylib "$out/lib/"
@@ -81,6 +83,7 @@ stdenv.mkDerivation {
     mkdir -p "$appDir/Contents/Frameworks"
     cp ${helper}/lib/libmac_app_updater.dylib "$appDir/Contents/Frameworks/"
     cp build/NixAppStore "$appDir/Contents/MacOS/NixAppStore"
+    cp update-ed25519.pub "$appDir/Contents/Resources/"
     cp Resources/Info.plist "$appDir/Contents/Info.plist"
     cp Resources/Assets.car "$appDir/Contents/Resources/Assets.car"
     cp Resources/AppIcon.icns "$appDir/Contents/Resources/AppIcon.icns"

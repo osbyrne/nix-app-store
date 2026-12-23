@@ -5,7 +5,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/osbyrne/mac-app-updater.git",
       "state" : {
-        "revision" : "7fe327435c944a15a6d8770249287a972021101e"
+        "revision" : "82eda239751196b09e1117382311ead626fa555e"
       }
     }
   ],

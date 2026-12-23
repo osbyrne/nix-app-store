@@ -11,7 +11,7 @@ let package = Package(
         .executable(name: "NixAppStore", targets: ["NixAppStoreApp"])
     ],
     dependencies: [
-        .package(url: "https://github.com/osbyrne/mac-app-updater.git", revision: "7fe327435c944a15a6d8770249287a972021101e")
+        .package(url: "https://github.com/osbyrne/mac-app-updater.git", revision: "82eda239751196b09e1117382311ead626fa555e")
     ],
     targets: [
         .target(
