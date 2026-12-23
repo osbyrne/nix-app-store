@@ -7,6 +7,7 @@ interface Env {
 }
 
 interface GitHubAsset {
+  readonly digest?: string;
   readonly name?: string;
   readonly browser_download_url?: string;
 }
@@ -21,6 +22,7 @@ interface LatestReleaseInfo {
   readonly version: string | null;
   readonly dmgUrl: string;
   readonly dmgName: string | null;
+  readonly digest: string | null;
   readonly releaseUrl: string;
 }
 
@@ -72,6 +74,7 @@ const fetchLatestRelease = (): Effect.Effect<LatestReleaseInfo> =>
         version: typeof data.tag_name === "string" ? data.tag_name : null,
         dmgUrl: dmgAsset?.browser_download_url ?? releaseUrl,
         dmgName: dmgAsset?.name ?? null,
+        digest: dmgAsset?.digest ?? null,
         releaseUrl,
       };
     },
@@ -79,6 +82,7 @@ const fetchLatestRelease = (): Effect.Effect<LatestReleaseInfo> =>
       version: null,
       dmgUrl: LATEST_RELEASE_PAGE,
       dmgName: null,
+      digest: null,
       releaseUrl: LATEST_RELEASE_PAGE,
     }),
   }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
@@ -111,12 +115,31 @@ const handleRequest = (request: Request, env: Env) =>
 
     if (url.pathname === "/download") {
       const release = yield* fetchLatestRelease();
-      return new Response(null, {
-        status: 302,
-        headers: {
-          Location: release.dmgUrl,
-          "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}`,
+      const { dmgName, dmgUrl, digest } = release;
+      if (!dmgName || !/^[a-zA-Z0-9._-]+\.dmg$/.test(dmgName) ||
+          !dmgUrl.startsWith(`https://github.com/${REPO_SLUG}/releases/download/`) ||
+          !digest?.startsWith("sha256:")) {
+        return new Response("Release temporarily unavailable", { status: 503 });
+      }
+
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const asset = await fetch(dmgUrl, { headers: { "User-Agent": "nix-app-store-web" } });
+          if (asset.status !== 200) throw new Error("Missing DMG");
+          const bytes = await asset.arrayBuffer();
+          const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+          const hex = Array.from(hash, (n) => n.toString(16).padStart(2, "0")).join("");
+          if (digest !== `sha256:${hex}`) throw new Error("Invalid DMG");
+          return new Response(request.method === "HEAD" ? null : bytes, {
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "Content-Disposition": `attachment; filename="${dmgName}"`,
+              "Cache-Control": `public, max-age=${CACHE_TTL_SECONDS}`,
+              "X-Content-Type-Options": "nosniff",
+            },
+          });
         },
+        catch: () => new Response("Could not verify release download", { status: 502 }),
       });
     }
 

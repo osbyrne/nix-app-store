@@ -249,7 +249,7 @@ ${MARKDOWN_BADGE_SNIPPET}
 Browsers cannot reliably detect whether a custom URL protocol handler is registered. Pair your primary button with a subtle helper line underneath:
 
 - Text: \`Requires Nix App Store for macOS.\`
-- Link: \`https://nixappstore.osbyrne.workers.dev/\` (or direct DMG redirect \`https://nixappstore.osbyrne.workers.dev/download\`).
+- Link: \`https://nixappstore.osbyrne.workers.dev/\` (or direct DMG download \`https://nixappstore.osbyrne.workers.dev/download\`).
 - Keep your standard \`.dmg\` or Homebrew download option nearby if you support non-Nix users too.
 
 ---

@@ -81,7 +81,6 @@ const Model = Schema.Struct({
   protocolName: Schema.String,
   snippetFormat: SnippetFormatSchema,
   latestReleaseVersion: Schema.NullOr(Schema.String),
-  latestDmgUrl: Schema.String,
   latestDmgName: Schema.NullOr(Schema.String),
 });
 
@@ -529,7 +528,7 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
           h.a
             .class(sx(styles.link, styles.primaryDownloadPill))
             .attrs({
-              href: model.latestDmgUrl,
+              href: DEFAULT_DMG_DOWNLOAD_URL,
               ...(model.latestDmgName ? { download: model.latestDmgName } : {}),
             })
             .children(
@@ -895,7 +894,6 @@ export const App = Html.component({
       protocolName: "MacUp",
       snippetFormat: "html" as const,
       latestReleaseVersion: null,
-      latestDmgUrl: DEFAULT_DMG_DOWNLOAD_URL,
       latestDmgName: null,
     }).run(FetchLatestRelease.make({})),
   subscriptions: () => [PopStateSubscription],
@@ -953,10 +951,9 @@ export const App = Html.component({
     UpdatedProtocolTarget: ($, { value }) => $.evolve({ protocolTarget: () => value }),
     UpdatedProtocolName: ($, { value }) => $.evolve({ protocolName: () => value }),
     SelectedSnippetFormat: ($, { format }) => $.evolve({ snippetFormat: () => format }),
-    LoadedLatestRelease: ($, { version, dmgUrl, dmgName }) =>
+    LoadedLatestRelease: ($, { version, dmgName }) =>
       $.evolve({
         latestReleaseVersion: () => version,
-        latestDmgUrl: () => dmgUrl,
         latestDmgName: () => dmgName,
       }),
     FailedLatestRelease: ($) => $.model,

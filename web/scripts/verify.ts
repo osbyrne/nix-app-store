@@ -37,3 +37,13 @@ if (health.status !== "ok") {
   throw new Error(`Unexpected health payload: ${JSON.stringify(health)}`);
 }
 console.log(`Verified ${healthUrl}:`, health);
+
+const download = await fetch(new URL("/download", site), { redirect: "error" });
+if (download.status !== 200 || !download.headers.get("content-disposition")?.includes('.dmg"')) {
+  throw new Error(`Invalid DMG download (HTTP ${download.status})`);
+}
+const image = new Uint8Array(await download.arrayBuffer());
+if (new TextDecoder().decode(image.slice(-512, -508)) !== "koly") {
+  throw new Error("Missing DMG trailer");
+}
+console.log("Verified direct DMG download");
