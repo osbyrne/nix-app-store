@@ -3,10 +3,18 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    git-hooks = {
+      url = "github:cachix/git-hooks.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      git-hooks,
+    }:
     let
       darwinSystems = [
         "aarch64-darwin"
@@ -20,6 +28,34 @@
         nix-app-store = pkgs.callPackage ./nix/package.nix { };
         default = nix-app-store;
       });
+
+      checks = forAllDarwinSystems (pkgs: {
+        pre-commit-check = git-hooks.lib.${pkgs.stdenv.hostPlatform.system}.run {
+          src = ./.;
+          hooks = {
+            nixfmt.enable = true;
+            check-merge-conflicts.enable = true;
+          };
+        };
+      });
+
+      devShells = forAllDarwinSystems (
+        pkgs:
+        let
+          preCommit = self.checks.${pkgs.stdenv.hostPlatform.system}.pre-commit-check;
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.swift
+              pkgs.darwin.sigtool
+              pkgs.nixfmt
+            ]
+            ++ preCommit.enabledPackages;
+            shellHook = preCommit.shellHook;
+          };
+        }
+      );
 
       darwinModules = {
         nix-app-store = import ./nix/darwin-module.nix { inherit self; };
