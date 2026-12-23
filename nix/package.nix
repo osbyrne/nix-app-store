@@ -3,8 +3,18 @@
   stdenv,
   swift,
   darwin,
+  rustPlatform,
+  updater,
 }:
 
+let
+  helper = rustPlatform.buildRustPackage {
+    pname = "mac-app-updater";
+    version = "0.1.0";
+    src = updater;
+    cargoLock.lockFile = "${updater}/Cargo.lock";
+  };
+in
 stdenv.mkDerivation {
   pname = "nix-app-store";
   version = "0.3.0";
@@ -56,6 +66,7 @@ stdenv.mkDerivation {
     appDir="$out/Applications/Nix App Store.app"
     mkdir -p "$appDir/Contents/MacOS" "$appDir/Contents/Resources"
 
+    cp ${helper}/bin/mac-app-updater "$appDir/Contents/MacOS/"
     cp build/NixAppStore "$appDir/Contents/MacOS/NixAppStore"
     cp Resources/Info.plist "$appDir/Contents/Info.plist"
     cp Resources/Assets.car "$appDir/Contents/Resources/Assets.car"

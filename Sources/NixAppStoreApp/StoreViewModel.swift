@@ -27,6 +27,9 @@ final class StoreViewModel: ObservableObject {
     @Published var config: AppConfig
     @Published var envStatus: EnvironmentStatus
     @Published var manifest: StoreManifest
+    @Published private(set) var storeUpdate: StoreUpdate?
+    @Published private(set) var checkingStore = false
+    @Published private(set) var storeMessage = "Check for app updates"
     @Published var checkResult: CheckResult?
     @Published var installedBundles: [String: String] = [:]
 
@@ -96,6 +99,8 @@ final class StoreViewModel: ObservableObject {
     }
 
     func saveConfig(_ updated: AppConfig) {
+        storeUpdate = nil
+        storeMessage = "Check for app updates"
         config = updated
         config.save()
         refreshLocalState()
@@ -298,8 +303,65 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
+    func checkStoreUpdate() {
+        guard !checkingStore, !isBusy else { return }
+        let flake = config.flakePath
+        checkingStore = true
+        storeUpdate = nil
+        storeMessage = "Checking for app updates…"
+        Task {
+            defer { checkingStore = false }
+            do {
+                let status = try await Task.detached {
+                    try StoreUpdate.run(flake: flake)
+                }.value
+                guard config.flakePath == flake else {
+                    storeMessage = "Configuration changed. Check again."
+                    return
+                }
+                storeUpdate = status
+                switch status.action {
+                case .restart(let version):
+                    storeMessage = "\(status.current) → \(version) from GitHub"
+                case .updateInput(let input):
+                    storeMessage = "\(status.current) · Managed by Nix (\(input))"
+                case nil:
+                    storeMessage = status.channel == .github
+                        ? "\(status.current) · Up to date"
+                        : "\(status.current) · Update through the owning Nix profile or flake."
+                }
+            } catch {
+                storeMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func applyStoreUpdate() {
+        guard !isBusy, let action = storeUpdate?.action else { return }
+        switch action {
+        case .updateInput(let input):
+            updateSingleInput(input, displayName: "Nix App Store", isStore: true)
+        case .restart(let version):
+            phase = .updating("Nix App Store")
+            storeMessage = "Downloading and verifying \(version)…"
+            let flake = config.flakePath
+            activeTask = Task {
+                do {
+                    _ = try await Task.detached {
+                        try StoreUpdate.run(flake: flake, approvedVersion: version)
+                    }.value
+                    NSApp.terminate(nil)
+                } catch {
+                    storeMessage = error.localizedDescription
+                    phase = .failed(storeMessage)
+                }
+            }
+        }
+    }
+
     func checkForUpdates() {
         guard !isBusy else { return }
+        checkStoreUpdate()
         phase = .checking
         logs.removeAll()
         appendLog("Checking for updates in \(config.flakePath)...")
@@ -377,7 +439,7 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
-    func updateSingleInput(_ inputName: String, displayName: String) {
+    func updateSingleInput(_ inputName: String, displayName: String, isStore: Bool = false) {
         guard !isBusy else { return }
         phase = .updating(displayName)
         showLogs = true
@@ -396,6 +458,10 @@ final class StoreViewModel: ObservableObject {
                     }
                 }.value
 
+                if isStore {
+                    self.storeUpdate = nil
+                    self.storeMessage = "Nix configuration applied. Reopen the store from Nix Apps."
+                }
                 self.phase = .succeeded("\(displayName) has been updated.")
                 let checker = UpdateChecker(config: currentConfig)
                 if let refreshed = try? await Task.detached(priority: .utility, operation: {

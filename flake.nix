@@ -2,6 +2,10 @@
   description = "Nix App Store - the native macOS App Store for Determinate Nix and nix-darwin";
 
   inputs = {
+    updater = {
+      url = "github:osbyrne/mac-app-updater";
+      flake = false;
+    };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     git-hooks = {
       url = "github:cachix/git-hooks.nix";
@@ -12,6 +16,7 @@
   outputs =
     {
       self,
+      updater,
       nixpkgs,
       git-hooks,
     }:
@@ -25,7 +30,7 @@
     in
     {
       packages = forAllDarwinSystems (pkgs: rec {
-        nix-app-store = pkgs.callPackage ./nix/package.nix { };
+        nix-app-store = pkgs.callPackage ./nix/package.nix { inherit updater; };
         default = nix-app-store;
       });
 

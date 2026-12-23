@@ -101,3 +101,9 @@ For local releases, install a Developer ID Application certificate with its priv
 The GitHub release workflow requires five Actions secrets. Set `APPLE_CERTIFICATE_BASE64` to the base64-encoded password-protected PKCS#12 export of the certificate and private key, and `APPLE_CERTIFICATE_PASSWORD` to its export password. Set `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` for notarization using an app-specific password. Only configure these secrets in a trusted release environment.
 
 Run the Release macOS App workflow manually to verify packaging before tagging. Tag pushes publish the ZIP, DMG and checksums after both the app and disk image pass notarization, ticket validation and Gatekeeper assessment.
+
+### Updating the store itself
+
+Open Updates to check the store separately from packages. A standalone app checks the latest stable GitHub release. **Update and restart** verifies the release digest, app identity, version, Developer ID signature and Gatekeeper assessment before replacing the bundle. The enclosing folder must be writable. A Nix-managed app offers **Update via Nix** for its matching active flake input. Reopen it from Nix Apps after the switch. Other Nix profiles remain under their own package manager.
+
+Both builds pin [mac-app-updater](https://github.com/osbyrne/mac-app-updater) in `flake.lock`. Run `nix flake update updater` to refresh that pin. Release packaging needs Git and rustup and builds both Mac architectures. For a local app bundle, run `scripts/build-updater.sh "path/to/Nix App Store.app/Contents/MacOS/mac-app-updater"` and sign the helper before signing the bundle. Bare Swift builds omit the helper.

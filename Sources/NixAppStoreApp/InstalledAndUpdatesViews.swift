@@ -315,6 +315,36 @@ struct UpdatesView: View {
 
             Divider()
 
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Nix App Store").font(.headline)
+                    Text(viewModel.storeMessage)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(3)
+                        .help(viewModel.storeMessage)
+                }
+                Spacer()
+                if viewModel.checkingStore {
+                    ProgressView().controlSize(.small)
+                } else if viewModel.storeUpdate?.action != nil {
+                    Button(viewModel.storeUpdate?.channel == .nix ? "Update via Nix" : "Update and restart") {
+                        viewModel.applyStoreUpdate()
+                    }
+                    .disabled(viewModel.isBusy)
+                } else {
+                    Button("Check app") { viewModel.checkStoreUpdate() }
+                        .disabled(viewModel.isBusy)
+                }
+            }
+            .onAppear {
+                if viewModel.storeUpdate == nil { viewModel.checkStoreUpdate() }
+            }
+            Divider()
+
             if let result = viewModel.checkResult {
                 if !result.updatesAvailable.isEmpty {
                     List(result.updatesAvailable) { item in
