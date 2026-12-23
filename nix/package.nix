@@ -24,7 +24,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "nix-app-store";
-  version = "0.3.0";
+  version = "0.4.0";
 
   src = lib.cleanSource ../.;
 
