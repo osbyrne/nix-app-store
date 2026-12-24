@@ -65,11 +65,16 @@ export const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: {
+      default: "nowrap",
+      [mobile]: "wrap",
+    },
     gap: {
       default: "16px",
       [mobile]: "10px",
       [compactMobile]: "8px",
     },
+    width: "100%",
     maxWidth: "1120px",
     margin: "0 auto",
     padding: {
@@ -119,6 +124,11 @@ export const styles = stylex.create({
   nav: {
     display: "flex",
     alignItems: "center",
+    justifyContent: {
+      default: "flex-start",
+      [mobile]: "flex-end",
+    },
+    flexWrap: "wrap",
     gap: {
       default: "26px",
       [mobile]: "12px",
@@ -130,7 +140,8 @@ export const styles = stylex.create({
       [compactMobile]: "12.5px",
     },
     fontWeight: 500,
-    flexShrink: 0,
+    minWidth: 0,
+    maxWidth: "100%",
   },
   navLink: {
     whiteSpace: "nowrap",
@@ -696,7 +707,15 @@ export const styles = stylex.create({
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     overflow: "hidden",
     textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
+    overflowWrap: "anywhere",
+    whiteSpace: {
+      default: "nowrap",
+      [mobile]: "normal",
+    },
+    wordBreak: {
+      default: "normal",
+      [mobile]: "break-word",
+    },
   },
   getBtn: {
     appearance: "none",
@@ -852,20 +871,27 @@ export const styles = stylex.create({
 
   /* Confirmation Sheet Overlay inside macOS Window */
   sheetBackdrop: {
-    position: "absolute",
+    position: "fixed",
     inset: "0",
     backgroundColor: "rgba(9, 11, 18, 0.68)",
     backdropFilter: "blur(6px)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    padding: "18px",
-    zIndex: 5,
+    padding: {
+      default: "18px",
+      [mobile]: "16px",
+    },
+    boxSizing: "border-box",
+    overflowY: "auto",
+    zIndex: 20,
   },
   sheetCard: {
     width: "min(440px, 100%)",
+    maxHeight: "100%",
     padding: "20px",
     borderRadius: "16px",
+    overflowY: "auto",
     backgroundColor: "#24272f",
     borderWidth: 1,
     borderStyle: "solid",
@@ -1301,6 +1327,12 @@ export const styles = stylex.create({
       [mobile]: "13.5px",
     },
     fontWeight: 600,
+    textAlign: "left",
+    overflowWrap: "anywhere",
+    wordBreak: {
+      default: "normal",
+      [mobile]: "break-word",
+    },
     textDecoration: "none",
     boxShadow: "0 8px 22px rgba(0, 122, 255, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.3)",
     boxSizing: "border-box",
@@ -1310,6 +1342,10 @@ export const styles = stylex.create({
   commandBox: {
     display: "flex",
     alignItems: "center",
+    flexWrap: {
+      default: "nowrap",
+      [mobile]: "wrap",
+    },
     gap: "8px",
     width: "100%",
     minWidth: 0,
@@ -1330,6 +1366,10 @@ export const styles = stylex.create({
   },
   commandCode: {
     flexGrow: 1,
+    flexBasis: {
+      default: "auto",
+      [mobile]: "0",
+    },
     minWidth: 0,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
@@ -1339,7 +1379,15 @@ export const styles = stylex.create({
       [dark]: "#e2e8ff",
     },
     overflowX: "auto",
-    whiteSpace: "nowrap",
+    whiteSpace: {
+      default: "nowrap",
+      [mobile]: "pre-wrap",
+    },
+    overflowWrap: "anywhere",
+    wordBreak: {
+      default: "normal",
+      [mobile]: "break-word",
+    },
   },
   copyButton: {
     appearance: "none",
@@ -1421,6 +1469,15 @@ export const styles = stylex.create({
       'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     maxWidth: "100%",
     boxSizing: "border-box",
+    whiteSpace: {
+      default: "pre",
+      [mobile]: "pre-wrap",
+    },
+    overflowWrap: "anywhere",
+    wordBreak: {
+      default: "normal",
+      [mobile]: "break-word",
+    },
     overflowX: "auto",
   },
   cardActions: {
@@ -1951,9 +2008,11 @@ export const styles = stylex.create({
     },
   },
   tableWrap: {
+    display: "block",
     width: "100%",
     maxWidth: "100%",
     overflowX: "auto",
+    WebkitOverflowScrolling: "touch",
     borderRadius: "12px",
     borderWidth: 1,
     borderStyle: "solid",
@@ -1965,7 +2024,10 @@ export const styles = stylex.create({
   },
   specTable: {
     width: "100%",
-    minWidth: "660px",
+    minWidth: {
+      default: "660px",
+      [mobile]: "600px",
+    },
     borderCollapse: "collapse",
     fontSize: "13.5px",
     textAlign: "left",

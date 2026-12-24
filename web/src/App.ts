@@ -604,7 +604,6 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
             .class(sx(styles.activityCount))
             .children(`${model.installedAttrs.length} installed`),
         ),
-        model.pendingInstallAttr ? renderInstallSheet(h, model.pendingInstallAttr) : "",
       ),
 
     /* Features */
@@ -1038,6 +1037,8 @@ export const App = Html.component({
       ),
 
       mainContent,
+
+      model.pendingInstallAttr ? renderInstallSheet(h, model.pendingInstallAttr) : "",
 
       /* Footer */
       h.footer.class(sx(styles.footer)).children(
