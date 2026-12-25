@@ -63,7 +63,7 @@ final class AppIconStore {
                 for raw in urls {
                     guard let url = URL(string: raw) else { continue }
                     var request = URLRequest(url: url)
-                    request.setValue("NixAppStore/0.6", forHTTPHeaderField: "User-Agent")
+                    request.setValue("NixAppStore/0.7", forHTTPHeaderField: "User-Agent")
                     do {
                         let (data, response) = try await urlSession.data(for: request)
                         guard let http = response as? HTTPURLResponse,

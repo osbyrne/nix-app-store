@@ -17,7 +17,7 @@
   clang,
 }:
 let
-  version = "0.6.0";
+  version = "0.7.0";
   core = stdenv.mkDerivation {
     pname = "nix-app-store-core";
     inherit version;

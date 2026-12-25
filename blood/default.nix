@@ -9,7 +9,7 @@
   updater,
 }:
 let
-  version = "0.6.0";
+  version = "0.7.0";
   helper = rustPlatform.buildRustPackage {
     pname = "mac-app-updater";
     version = "0.1.0";

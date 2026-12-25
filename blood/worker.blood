@@ -1,6 +1,6 @@
 namespace nix_app_store
 
-pub const APP_VERSION: str = "0.6.0"
+pub const APP_VERSION: str = "0.7.0"
 pub const UPDATER_REPOSITORY: str = "osbyrne/nix-app-store"
 pub const UPDATER_DMG_PATTERN: str = "NixAppStore-{version}-macos-arm64.dmg"
 

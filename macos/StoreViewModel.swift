@@ -8,7 +8,7 @@ final class StoreViewModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var defaultHostName: String = "mac"
-    @Published var appVersion: String = "0.6.0"
+    @Published var appVersion: String = "0.7.0"
     @Published var envStatus = EnvironmentStatus()
     @Published var manifest = StoreManifest()
     @Published var externalSources: [ExternalPackageSource] = []

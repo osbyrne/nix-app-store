@@ -278,7 +278,7 @@ enum StoreUpdateAction: Equatable {
 }
 
 struct StoreSelfUpdateState: Equatable {
-    var current: String = "0.6.0"
+    var current: String = "0.7.0"
     var channel: String = "github"
     var action: StoreUpdateAction? = nil
     var message: String = "Check for app updates"
