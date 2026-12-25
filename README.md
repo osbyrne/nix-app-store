@@ -89,8 +89,24 @@ Every install link is strictly validated and always displays a confirmation dial
 
 Nix App Store splits native UI from cross-platform core logic:
 
-- **Shared headless core (`blood/`, compiled as `nix-app-store-core`)**: owns Nix and `nix-darwin` operations, manifest and flake generation, GitHub Releases resolution and SHA-256 verification, background update checks, external source tracking, LaunchAgent management, and self-updates. Communicates over single-line NDJSON (`--worker`) so future Linux UI shells (such as GTK4 + libadwaita) can reuse the exact same core.
+- **Shared headless core (`blood/`, compiled as `nix-app-store-core`)**: owns Nix, `nix-darwin`, and Linux declarative profile operations, manifest and flake generation, GitHub Releases resolution and SHA-256 verification, background update checks, external source tracking, LaunchAgent / systemd timer management, and self-updates. Communicates over single-line NDJSON (`--worker`).
 - **Thin native macOS shell (`macos/`, compiled as `NixAppStore`)**: pure SwiftUI + AppKit desktop UI with zero business logic, talking to the sibling `nix-app-store-core` helper bundled inside `Nix App Store.app/Contents/MacOS/`.
+- **Thin native Linux shell (`linux/`, GTK4 + libadwaita)**: native GNOME / Adwaita desktop UI (`Adw.NavigationSplitView`, sidebar search, borderless app rows, real cached app icons, tinted `Install` pills) talking to the exact same `nix-app-store-core --worker` binary.
+
+## Running on Linux (GTK4 + libadwaita)
+
+Supports `x86_64-linux` and `aarch64-linux` on NixOS and any Linux distro with Nix:
+
+```bash
+# Run directly with Nix
+nix run github:osbyrne/nix-app-store
+
+# Or build the GTK4 + libadwaita package + Blood core locally
+nix build .#default
+./result/bin/nix-app-store
+```
+
+On Linux, Nix App Store manages apps declaratively in `~/.config/nix-app-store/flake.nix` (`pkgs.buildEnv`), links the active profile to `~/.local/share/nix-app-store/profile`, syncs `.desktop` launchers into `~/.local/share/applications/`, and uses a `systemd --user` timer for background update notifications.
 
 ## Building & Testing
 

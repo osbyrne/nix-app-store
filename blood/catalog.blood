@@ -82,6 +82,48 @@ fn curated_with_url(name: str, attr: str, summary: str, category: AppCategory, s
 }
 
 pub fn curated_apps() -> Vec<CatalogApp> {
+    if std.os.linux() {
+        return [
+            // Productivity
+            curated("Obsidian", "obsidian", "Local-first Markdown knowledge base and note taking", .Productivity, "doc.text.fill", "obsidian"),
+            curated("Bitwarden", "bitwarden-desktop", "Open-source password manager for all your devices", .Productivity, "lock.shield.fill", "bitwarden"),
+            curated("LibreOffice", "libreoffice", "Free and open-source office suite", .Productivity, "doc.richtext.fill", "libreoffice"),
+            curated("Thunderbird", "thunderbird", "Free, open-source email, calendar, and RSS client", .Productivity, "envelope.fill", "thunderbird"),
+
+            // Developer Tools
+            curated("Ghostty", "ghostty", "Fast, native, GPU-accelerated terminal emulator", .Developer, "terminal.fill", "ghostty"),
+            curated("Zed", "zed-editor", "High-performance, multiplayer code editor written in Rust", .Developer, "chevron.left.forwardslash.chevron.right", "zed"),
+            curated("Visual Studio Code", "vscode", "Extensible code editor by Microsoft", .Developer, "curlybraces.square.fill", "visual-studio-code"),
+            curated("WezTerm", "wezterm", "GPU-accelerated terminal emulator and multiplexer in Rust", .Developer, "apple.terminal.fill", "wezterm"),
+            curated("Alacritty", "alacritty", "Minimal, GPU-accelerated terminal emulator", .Developer, "terminal", "alacritty"),
+            curated("Kitty", "kitty", "Fast, feature-rich GPU-based terminal emulator", .Developer, "terminal.fill", "kitty"),
+            curated("Bruno", "bruno", "Fast, Git-friendly open-source API client", .Developer, "network", "bruno"),
+
+            // Browsers
+            curated("Firefox", "firefox", "Fast, independent, privacy-respecting web browser", .Browsers, "flame.fill", "firefox"),
+            curated("Brave", "brave", "Privacy-oriented Chromium browser with built-in ad blocking", .Browsers, "shield.lefthalf.filled", "brave-browser"),
+
+            // Communication
+            curated("Slack", "slack", "Team messaging and workplace collaboration", .Communication, "number.square.fill", "slack"),
+            curated("Discord", "discord", "Voice, video, and text chat for communities", .Communication, "headphones.circle.fill", "discord"),
+            curated("Telegram", "telegram-desktop", "Fast, cloud-synced desktop messaging app", .Communication, "paperplane.fill", "telegram"),
+            curated("Signal", "signal-desktop", "Private, end-to-end encrypted desktop messenger", .Communication, "message.fill", "signal"),
+
+            // Media & Design
+            curated("VLC", "vlc", "Universal open-source multimedia player", .Media, "film.fill", "vlc"),
+            curated("Spotify", "spotify", "Music and podcast streaming desktop app", .Media, "music.note.list", "spotify"),
+            curated("OBS Studio", "obs-studio", "Open-source video recording and live streaming studio", .Media, "video.fill", "obs"),
+            curated("Blender", "blender", "Free and open-source 3D creation suite", .Media, "cube.transparent.fill", "blender"),
+            curated("GIMP", "gimp", "GNU Image Manipulation Program", .Media, "paintbrush.fill", "gimp"),
+            curated("Inkscape", "inkscape", "Open-source SVG vector graphics editor", .Media, "scribble.variable", "inkscape"),
+            curated("Kdenlive", "kdePackages.kdenlive", "Free and open-source non-linear video editor", .Media, "film.stack.fill", "kdenlive"),
+            curated("Audacity", "audacity", "Multi-track audio editor and recorder", .Media, "waveform", "audacity"),
+
+            // Utilities
+            curated("Wireshark", "wireshark", "Network protocol analyzer and packet inspector", .Utilities, "waveform.path.ecg", "wireshark-app"),
+            curated("Steam", "steam", "PC gaming platform with Proton support for Linux", .Utilities, "gamecontroller.fill", "steam"),
+        ]
+    }
     [
         // Productivity
         curated("Raycast", "raycast", "Blazingly fast launcher and command bar for macOS", .Productivity, "bolt.circle.fill", "raycast"),

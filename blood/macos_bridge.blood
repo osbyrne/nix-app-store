@@ -11,31 +11,45 @@ pub extern service MacBridgeSys {
     fn updater_call(req: [u8], mut out: [u8]) -> i64 = "nas_mac_updater_call"
 }
 
-pub fn mac_bridge_notify(title: str, body: str, actionable: bool) needs { MacBridgeSys } {
-    let tb = std.bytes.of_str(title)
-    let bb = std.bytes.of_str(body)
-    let _ = MacBridgeSys.notify(tb.view_of(), bb.view_of(), if actionable { 1i32 } else { 0i32 })
+pub fn mac_bridge_notify(title: str, body: str, actionable: bool) needs { std.sys.Env, std.sys.Process, MacBridgeSys } {
+    if std.os.target() is .MacOs {
+        let tb = std.bytes.of_str(title)
+        let bb = std.bytes.of_str(body)
+        let _ = MacBridgeSys.notify(tb.view_of(), bb.view_of(), if actionable { 1i32 } else { 0i32 })
+    } else {
+        let _ = try {
+            run_capturing("notify-send", ["-a", "Nix App Store", title.clone(), body.clone()], "", [])?
+        } catch {
+            _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+        }
+    }
 }
 
 pub fn mac_bridge_bundle_path() -> str needs { MacBridgeSys } {
-    let buf = std.buf.filled<u8>(4096, 0u8)
-    let slice = std.buf.slice_mut<u8>(mut buf, 0, 4096)
-    let n = MacBridgeSys.bundle_path(mut slice)
-    if n <= 0 { return "" }
-    let len = std.num.min(n.to_u64(), 4096u64)
-    let view = std.buf.slice<u8>(buf, 0, len)
-    std.text.from_utf8_lossy(view)
+    if std.os.target() is .MacOs {
+        let buf = std.buf.filled<u8>(4096, 0u8)
+        let slice = std.buf.slice_mut<u8>(mut buf, 0, 4096)
+        let n = MacBridgeSys.bundle_path(mut slice)
+        if n <= 0 { return "" }
+        let len = std.num.min(n.to_u64(), 4096u64)
+        let view = std.buf.slice<u8>(buf, 0, len)
+        return std.text.from_utf8_lossy(view)
+    }
+    ""
 }
 
 pub fn mac_bridge_updater_call(request_json: str) -> str needs { MacBridgeSys } {
-    let req = std.bytes.of_str(request_json)
-    let buf = std.buf.filled<u8>(65536, 0u8)
-    let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
-    let n = MacBridgeSys.updater_call(req.view_of(), mut slice)
-    if n <= 0 {
-        return "{\"error\":\"Invalid updater reply.\"}"
+    if std.os.target() is .MacOs {
+        let req = std.bytes.of_str(request_json)
+        let buf = std.buf.filled<u8>(65536, 0u8)
+        let slice = std.buf.slice_mut<u8>(mut buf, 0, 65536)
+        let n = MacBridgeSys.updater_call(req.view_of(), mut slice)
+        if n <= 0 {
+            return "{\"error\":\"Invalid updater reply.\"}"
+        }
+        let len = std.num.min(n.to_u64(), 65536u64)
+        let view = std.buf.slice<u8>(buf, 0, len)
+        return std.text.from_utf8_lossy(view)
     }
-    let len = std.num.min(n.to_u64(), 65536u64)
-    let view = std.buf.slice<u8>(buf, 0, len)
-    std.text.from_utf8_lossy(view)
+    "{\"channel\":\"nix\",\"current\":${std.json.encode(APP_VERSION)},\"managed\":false,\"input\":\"\"}"
 }

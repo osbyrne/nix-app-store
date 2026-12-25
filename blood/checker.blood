@@ -1,6 +1,13 @@
 namespace nix_app_store
 
 pub fn cache_dir_path() -> str needs { std.sys.Env } {
+    if std.os.linux() {
+        let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+        if !xdg.is_empty() {
+            return std.path.join(xdg, "nix-app-store")
+        }
+        return std.path.join(home_dir(), ".cache/nix-app-store")
+    }
     std.path.join(home_dir(), "Library/Caches/NixAppStore")
 }
 
@@ -48,6 +55,60 @@ pub fn search_nixpkgs(
 
 pub fn discover_installed_gui_app_bundles() -> Map<str, str> needs { std.sys.Env, std.sys.Fs } {
     let home = home_dir()
+    if std.os.linux() {
+        let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+        let data_home = if !xdg.is_empty() { xdg } else { std.path.join(home, ".local/share") }
+        let desktop_dirs = [
+            std.path.join(user_profile_path(), "share/applications"),
+            std.path.join(data_home, "applications"),
+            std.path.join(home, ".nix-profile/share/applications"),
+            "/run/current-system/sw/share/applications",
+        ]
+        let bundles: Map<str, str> = Map.new()
+        for dir in desktop_dirs {
+            let entries = try { std.sys.Fs.list(dir)? } catch { _ => continue }
+            for ent in entries {
+                if !ent.name.ends_with(".desktop") { continue }
+                let full_path = std.path.join(dir, ent.name)
+                let resolved = try { std.sys.Fs.resolve(full_path)? } catch { _ => full_path.clone() }
+                for comp in resolved.split("/") {
+                    if comp.len() > 33 && comp.byte(32) == 45u8 {
+                        let drv_name = comp[33..comp.len()].clone()
+                        let (stripped, ver) = parse_drv_name_fallback(drv_name)
+                        if !ver.is_empty() && !stripped.is_empty() {
+                            bundles.insert(stripped.clone(), full_path.clone())
+                            bundles.insert(ascii_lower(stripped), full_path.clone())
+                        }
+                        bundles.insert(drv_name.clone(), full_path.clone())
+                        bundles.insert(ascii_lower(drv_name), full_path.clone())
+                        break
+                    }
+                }
+                let stem = ent.name[0..ent.name.len() - 8].clone()
+                let clean_stem = if stem.starts_with("nix-app-store-managed-") {
+                    stem[22..stem.len()].clone()
+                } else {
+                    stem
+                }
+                if !clean_stem.is_empty() {
+                    bundles.insert(ascii_lower(clean_stem), full_path.clone())
+                }
+                let text = try { std.sys.Fs.read_text(resolved)? } catch { _ => "" }
+                for line in text.lines() {
+                    let trimmed = line.trim()
+                    if trimmed.starts_with("Name=") && trimmed.len() > 5 {
+                        let app_name = ascii_lower(trimmed[5..trimmed.len()].trim())
+                        if !app_name.is_empty() {
+                            bundles.insert(app_name, full_path.clone())
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        return bundles
+    }
+
     let app_dirs = [
         "/Applications/Nix Apps",
         std.path.join(user_profile_path(), "Applications"),
@@ -90,15 +151,25 @@ struct RawNixPkg {
 
 const EVAL_PACKAGES_EXPR: str = "cfg:\nlet\n  extract = source: pkgsList:\n    builtins.filter (x: x != null) (map (p:\n      if builtins.isAttrs p && (p ? pname || p ? name) then\n        let\n          parsed = builtins.parseDrvName (p.name or (p.pname or \"unknown\"));\n        in {\n          pname = p.pname or parsed.name;\n          version = p.version or parsed.version;\n          inherit source;\n        }\n      else null\n    ) pkgsList);\n  sysPkgs = extract \"system\" (cfg.environment.systemPackages or []);\n  hmUsers = cfg.home-manager.users or {};\n  hmPkgs = builtins.concatLists (map (u: extract \"home\" (u.home.packages or [])) (builtins.attrValues hmUsers));\nin sysPkgs ++ hmPkgs"
 
+const EVAL_PACKAGES_LIST_EXPR: str = "pkgsList:\nbuiltins.filter (x: x != null) (map (p:\n  if builtins.isAttrs p && (p ? pname || p ? name) then\n    let\n      parsed = builtins.parseDrvName (p.name or (p.pname or \"unknown\"));\n    in {\n      pname = p.pname or parsed.name;\n      version = p.version or parsed.version;\n      source = \"user\";\n    }\n  else null\n) pkgsList)"
+
 fn evaluate_packages(
     config: AppConfig,
     flake_dir: str,
     log: LogTarget,
-) -> Vec<RawNixPkg> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { OpError } {
-    let attr = "path:$flake_dir#darwinConfigurations.${config.host_name}.config"
+) -> Vec<RawNixPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let is_linux = std.os.linux()
+    let is_managed = is_managed_store_flake(std.path.join(flake_dir, "flake.nix"))
+    let (attr, expr) = if is_linux && is_managed {
+        ("path:$flake_dir#nixAppStorePackages.${current_architecture()}", EVAL_PACKAGES_LIST_EXPR)
+    } else if is_linux {
+        ("path:$flake_dir#nixosConfigurations.${config.host_name}.config", EVAL_PACKAGES_EXPR)
+    } else {
+        ("path:$flake_dir#darwinConfigurations.${config.host_name}.config", EVAL_PACKAGES_EXPR)
+    }
     let res = run_capturing(
         config.nix_bin,
-        ["eval", "--json", attr, "--apply", EVAL_PACKAGES_EXPR],
+        ["--extra-experimental-features", "nix-command flakes", "eval", "--json", attr, "--apply", expr],
         flake_dir,
         [],
     )?

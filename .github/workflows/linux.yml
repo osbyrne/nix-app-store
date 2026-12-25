@@ -1,0 +1,54 @@
+name: Linux GTK4 Build & Test
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "blood/**"
+      - "linux/**"
+      - "nix/blood.nix"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/linux.yml"
+  pull_request:
+    paths:
+      - "blood/**"
+      - "linux/**"
+      - "nix/blood.nix"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+jobs:
+  build-linux-gtk4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Build Blood core & GTK4 Linux package
+        run: |
+          nix build .#default --print-out-paths
+          ./result/bin/nix-app-store-core --version
+
+      - name: Run Blood core unit tests on Linux
+        run: |
+          BLOOD_BIN="$(nix build --no-link --print-out-paths .#blood)/bin/blood"
+          (cd blood && "$BLOOD_BIN" check && "$BLOOD_BIN" test)
+
+      - name: Run Linux GTK4 client + NDJSON worker integration tests
+        run: |
+          NIX_APP_STORE_CORE_BIN="$PWD/result/bin/nix-app-store-core" \
+            PYTHONPATH=linux python3 -m unittest discover -s linux -p 'test_*.py' -v
+
+      - name: Smoke test GTK4 + libadwaita imports in Nix wrapper
+        run: |
+          python3 -m py_compile linux/nix-app-store-gtk linux/nix_app_store_gtk/*.py
+          head -n 20 result/bin/nix-app-store

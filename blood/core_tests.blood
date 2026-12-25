@@ -529,3 +529,53 @@ test "catalog icon URL resolution for curated and nixpkgs apps" {
     let aero = icon_urls_for_app("aerospace", "aerospace", "https://example.com/aero.png")
     assert aero[0] == "https://example.com/aero.png"
 }
+
+test "linux flake generation, github asset selection, and systemd units" {
+    let h = "4820c5f4fef1fadccf7ce94bb1f3e480ee373675571a41e111bb93573b331779"
+    let manifest = StoreManifest {
+        apps: [
+            StoreAppEntry {
+                id: "nixpkgs:ghostty"
+                name: "Ghostty"
+                kind: .Nixpkgs
+                attr: "ghostty"
+            },
+            StoreAppEntry {
+                id: "github:example/linux-app"
+                name: "Linux App"
+                kind: .GithubRelease
+                github_repo: "example/linux-app"
+                release_tag: "v1.2.3"
+                release_version: "1.2.3"
+                asset_name: "LinuxApp-1.2.3-x86_64.AppImage"
+                asset_url: "https://github.com/example/linux-app/releases/download/v1.2.3/LinuxApp-1.2.3-x86_64.AppImage"
+                asset_sha256: h
+            },
+        ]
+    }
+    let flake = generate_flake_nix(manifest, StoreFlakeParameters {
+        host_name: "workstation"
+        username: "alice"
+        architecture: "x86_64-linux"
+    })
+    assert flake.contains("packages.\"x86_64-linux\".default = pkgs.buildEnv")
+    assert flake.contains("nixAppStorePackages.\"x86_64-linux\" = resolvedPackages")
+    assert flake.contains("pkgs.appimageTools.wrapType2")
+    assert !flake.contains("nix-darwin")
+
+    let assets: Vec<GithubReleaseAsset> = [
+        GithubReleaseAsset { name: "App-1.0-macos-arm64.dmg", download_url: "https://github.com/o/r/releases/download/v1/App-1.0-macos-arm64.dmg" },
+        GithubReleaseAsset { name: "App-1.0-x86_64.AppImage", download_url: "https://github.com/o/r/releases/download/v1/App-1.0-x86_64.AppImage" },
+        GithubReleaseAsset { name: "App-1.0-aarch64.AppImage", download_url: "https://github.com/o/r/releases/download/v1/App-1.0-aarch64.AppImage" },
+    ]
+    let x86_pick = select_linux_asset(assets, "x86_64-linux", "")
+    assert x86_pick is .Some(a) && a.name == "App-1.0-x86_64.AppImage"
+    let arm_pick = select_linux_asset(assets, "aarch64-linux", "")
+    assert arm_pick is .Some(b) && b.name == "App-1.0-aarch64.AppImage"
+
+    let cfg = AppConfig { flake_path: "/home/alice/.config/nix-app-store", host_name: "workstation" }
+    let svc = generate_systemd_service("/nix/store/abc-nix-app-store/bin/nix-app-store-core", cfg)
+    let tmr = generate_systemd_timer(cfg)
+    assert svc.contains("ExecStart=\"/nix/store/abc-nix-app-store/bin/nix-app-store-core\" --check")
+    assert tmr.contains("OnUnitActiveSec=86400s")
+}

@@ -1,7 +1,49 @@
 namespace nix_app_store
 
 pub fn user_profile_path() -> str needs { std.sys.Env } {
+    if std.os.linux() {
+        let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+        let base = if !xdg.is_empty() { xdg } else { std.path.join(home_dir(), ".local/share") }
+        return std.path.join(base, "nix-app-store/profile")
+    }
     std.path.join(home_dir(), "Applications/Nix App Store Apps")
+}
+
+fn linux_applications_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let base = if !xdg.is_empty() { xdg } else { std.path.join(home_dir(), ".local/share") }
+    std.path.join(base, "applications")
+}
+
+fn sync_linux_desktop_entries(profile_path: str, log: LogTarget) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let dst_dir = linux_applications_dir()
+    let _ = try { std.sys.Fs.make_dir_all(dst_dir)? } catch { _ => return }
+
+    // Remove previously managed symlinks before writing current ones
+    let existing = try { std.sys.Fs.list(dst_dir)? } catch { _ => [] }
+    for ent in existing {
+        if ent.name.starts_with("nix-app-store-managed-") && ent.name.ends_with(".desktop") {
+            let _ = try { std.sys.Fs.remove(std.path.join(dst_dir, ent.name))? } catch { _ => () }
+        }
+    }
+
+    let src_dir = std.path.join(profile_path, "share/applications")
+    let entries = try { std.sys.Fs.list(src_dir)? } catch { _ => [] }
+    let linked = 0u64
+    for ent in entries {
+        if !ent.name.ends_with(".desktop") { continue }
+        let src_file = std.path.join(src_dir, ent.name)
+        let resolved = try { std.sys.Fs.resolve(src_file)? } catch { _ => src_file.clone() }
+        let dst_file = std.path.join(dst_dir, "nix-app-store-managed-${ent.name}")
+        let _ = try { std.sys.Fs.symlink(resolved, dst_file)? } catch { _ => continue }
+        linked += 1
+    }
+    if linked > 0 {
+        emit_log(log, "Synced $linked desktop launcher(s) into $dst_dir.")
+    }
+    let _ = try { run_capturing("update-desktop-database", [dst_dir], "", [])? } catch {
+        _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+    }
 }
 
 pub fn uses_user_applications(config: AppConfig, system_flake: str) -> bool needs { std.sys.Fs } {
@@ -46,6 +88,28 @@ pub fn apply_configuration(
     log: LogTarget,
 ) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
     lock_inputs(config, refresh_inputs, log)?
+    if std.os.linux() {
+        let link = user_profile_path()
+        let parent = std.path.parent(link) ?? home_dir()
+        try { std.sys.Fs.make_dir_all(parent)? } catch {
+            e => fail OpError { message: "Failed to create $parent: ${io_err_msg(e)}" }
+        }
+        let arch = current_architecture()
+        let target = ".#packages.$arch.default"
+        emit_log(log, "Building Linux apps profile ($target -> $link)...")
+        let code = run_streaming(
+            config.nix_bin,
+            ["--extra-experimental-features", "nix-command flakes", "build", "--no-update-lock-file", "--out-link", link.clone(), target],
+            config.flake_path,
+            [],
+            log,
+        )?
+        if code != 0u8 {
+            fail OpError { message: "Linux profile build failed (exit $code)." }
+        }
+        sync_linux_desktop_entries(link, log)
+        return
+    }
     if uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
         emit_log(log, "Installing apps for this user, preserving /etc/nix-darwin...")
         let link = user_profile_path()

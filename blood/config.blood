@@ -31,17 +31,28 @@ pub fn settings_file_path() -> str needs { std.sys.Env } {
     std.path.join(default_store_path(), "settings.json")
 }
 
-pub fn default_host_name() -> str needs { std.sys.Env, std.sys.Process } {
-    let cmd = std.sys.command("/bin/hostname")
-    std.sys.arg(mut cmd, "-s")
-    let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => return "mac"
+pub fn default_host_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let fallback = if std.os.linux() { "linux" } else { "mac" }
+    if std.os.linux() {
+        let etc_host = try { std.sys.Fs.read_text("/etc/hostname")? } catch {
+            std.sys.IoError { .. } => ""
+            std.Malformed { .. } => ""
+        }
+        let cleaned = etc_host.trim()
+        if !cleaned.is_empty() {
+            let parts = cleaned.split(".")
+            let first = if parts.is_empty() { cleaned } else { parts[0].trim() }
+            if !first.is_empty() { return first }
+        }
     }
-    let raw = out.stdout.trim()
-    if raw.is_empty() { return "mac" }
+    let res = try { run_capturing("hostname", ["-s"], "", [])? } catch {
+        _ => return fallback
+    }
+    let raw = res.stdout.trim()
+    if raw.is_empty() { return fallback }
     let parts = raw.split(".")
     let first = if parts.is_empty() { raw } else { parts[0].trim() }
-    if first.is_empty() { "mac" } else { first }
+    if first.is_empty() { fallback } else { first }
 }
 
 pub fn config_flake_file(c: AppConfig) -> str {
@@ -117,6 +128,13 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 
     let env_darwin = env_first(["NIX_APP_STORE_DARWIN_REBUILD_BIN", "NIX_STORE_DARWIN_REBUILD_BIN"])
     if !env_darwin.is_empty() { cfg.darwin_rebuild_bin = env_darwin }
+
+    if !is_executable_file(cfg.nix_bin) {
+        let resolved_nix = resolve_nix_executable(cfg.nix_bin)
+        if !resolved_nix.is_empty() {
+            cfg.nix_bin = resolved_nix
+        }
+    }
 
     cfg
 }

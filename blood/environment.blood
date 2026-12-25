@@ -1,7 +1,32 @@
 namespace nix_app_store
 
 pub fn current_architecture() -> str {
-    "aarch64-darwin"
+    let cpu = match std.os.host_cpu() {
+        .X86_64 => "x86_64"
+        .Aarch64 => "aarch64"
+    }
+    if std.os.linux() {
+        "$cpu-linux"
+    } else {
+        "$cpu-darwin"
+    }
+}
+
+pub fn resolve_nix_executable(configured: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let candidates = [
+        configured.clone(),
+        "/nix/var/nix/profiles/default/bin/nix",
+        "/run/current-system/sw/bin/nix",
+        std.path.join(home_dir(), ".nix-profile/bin/nix"),
+        "/usr/local/bin/nix",
+        "/usr/bin/nix",
+    ]
+    for path in candidates {
+        if !path.is_empty() && is_executable_file(path) {
+            return path.clone()
+        }
+    }
+    ""
 }
 
 pub fn current_username() -> str needs { std.sys.Env } {
@@ -11,8 +36,8 @@ pub fn current_username() -> str needs { std.sys.Env } {
 }
 
 pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let nix_exists = is_executable_file(config.nix_bin)
-        || is_executable_file("/nix/var/nix/profiles/default/bin/nix")
+    let nix_bin = resolve_nix_executable(config.nix_bin)
+    let nix_exists = !nix_bin.is_empty()
 
     let is_determinate = file_exists("/etc/nix/nix.custom.conf")
         || file_exists("/usr/local/bin/determinate-nixd")
@@ -20,12 +45,7 @@ pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.s
 
     let nix_version = ""
     if nix_exists {
-        let bin = if is_executable_file(config.nix_bin) {
-            config.nix_bin.clone()
-        } else {
-            "/nix/var/nix/profiles/default/bin/nix"
-        }
-        let res = try { run_capturing(bin, ["--version"], "", [])? } catch {
+        let res = try { run_capturing(nix_bin, ["--version"], "", [])? } catch {
             _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
         }
         if res.exit_code == 0u8 {
@@ -33,8 +53,13 @@ pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.s
         }
     }
 
-    let darwin_exists = is_executable_file(config.darwin_rebuild_bin)
-        || is_executable_file("/run/current-system/sw/bin/darwin-rebuild")
+    // On Linux, Nix App Store builds a user-level declarative profile (no nix-darwin required).
+    let darwin_exists = if std.os.linux() {
+        true
+    } else {
+        is_executable_file(config.darwin_rebuild_bin)
+            || is_executable_file("/run/current-system/sw/bin/darwin-rebuild")
+    }
 
     let flake_file = config_flake_file(config)
     let flake_exists = file_exists(flake_file)
@@ -58,8 +83,13 @@ pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.s
 }
 
 pub fn install_determinate_nix(log: LogTarget) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
-    emit_log(log, "Starting Determinate Nix installation for macOS...")
-    emit_log(log, "Requesting administrator authorization (Touch ID / password)...")
+    if std.os.linux() {
+        emit_log(log, "Starting Determinate Nix installation for Linux...")
+        emit_log(log, "Requesting administrator authorization (polkit)...")
+    } else {
+        emit_log(log, "Starting Determinate Nix installation for macOS...")
+        emit_log(log, "Requesting administrator authorization (Touch ID / password)...")
+    }
     let cmd = "curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install --no-confirm"
     run_privileged_shell(cmd, log)?
     emit_log(log, "Determinate Nix installation finished.")

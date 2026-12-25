@@ -1,5 +1,5 @@
 {
-  description = "Nix App Store - the native macOS App Store for Determinate Nix and nix-darwin";
+  description = "Nix App Store - the native App Store for Determinate Nix, nix-darwin, and Linux";
 
   inputs = {
     updater = {
@@ -22,29 +22,43 @@
     }:
     let
       darwinSystems = [ "aarch64-darwin" ];
-      forAllDarwinSystems =
-        f: nixpkgs.lib.genAttrs darwinSystems (system: f nixpkgs.legacyPackages.${system});
+      linuxSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      allSystems = darwinSystems ++ linuxSystems;
+      forAllSystems = f: nixpkgs.lib.genAttrs allSystems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = nixpkgs.lib.genAttrs darwinSystems (
+      packages = nixpkgs.lib.genAttrs allSystems (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-        in
-        rec {
           blood = pkgs.callPackage ./nix/blood.nix { };
-          nix-app-store = pkgs.callPackage ./blood {
-            inherit
-              blood
-              updater
-              ;
-          };
-          default-bin = pkgs.callPackage ./nix/prebuilt.nix { };
-          default = default-bin;
-        }
+        in
+        if pkgs.stdenv.hostPlatform.isDarwin then
+          rec {
+            inherit blood;
+            nix-app-store = pkgs.callPackage ./blood {
+              inherit
+                blood
+                updater
+                ;
+            };
+            default-bin = pkgs.callPackage ./nix/prebuilt.nix { };
+            default = default-bin;
+          }
+        else
+          rec {
+            inherit blood;
+            nix-app-store = pkgs.callPackage ./linux {
+              inherit blood;
+            };
+            default = nix-app-store;
+          }
       );
 
-      checks = forAllDarwinSystems (pkgs: {
+      checks = forAllSystems (pkgs: {
         pre-commit-check = git-hooks.lib.${pkgs.stdenv.hostPlatform.system}.run {
           src = ./.;
           hooks = {
@@ -54,20 +68,33 @@
         };
       });
 
-      devShells = nixpkgs.lib.genAttrs darwinSystems (
+      devShells = nixpkgs.lib.genAttrs allSystems (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           preCommit = self.checks.${system}.pre-commit-check;
+          platformPackages =
+            if pkgs.stdenv.hostPlatform.isDarwin then
+              [
+                pkgs.swift
+                pkgs.darwin.sigtool
+              ]
+            else
+              [
+                (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
+                pkgs.gtk4
+                pkgs.libadwaita
+                pkgs.gobject-introspection
+                pkgs.clang
+              ];
         in
         {
           default = pkgs.mkShell {
             packages = [
               self.packages.${system}.blood
-              pkgs.swift
-              pkgs.darwin.sigtool
               pkgs.nixfmt
             ]
+            ++ platformPackages
             ++ preCommit.enabledPackages;
             shellHook = preCommit.shellHook;
           };

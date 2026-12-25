@@ -78,7 +78,13 @@ fn build_env_list(extra: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
         let (k, v) = pair
         env_map.insert(k.clone(), v.clone())
     }
-    env_map.insert("PATH", DEFAULT_PATH.clone())
+    let existing_path = env_map.get_cloned("PATH") ?? ""
+    let merged_path = if existing_path.is_empty() {
+        DEFAULT_PATH.clone()
+    } else {
+        "$DEFAULT_PATH:$existing_path"
+    }
+    env_map.insert("PATH", merged_path)
     for pair in extra {
         let (k, v) = pair
         env_map.insert(k.clone(), v.clone())
@@ -202,6 +208,18 @@ pub fn run_privileged_shell(
     command: str,
     log: LogTarget,
 ) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if std.os.linux() {
+        let wrapped = "export PATH=${shell_escape(DEFAULT_PATH)}:\"$$PATH\"; $command"
+        let code = run_streaming("pkexec", ["/bin/sh", "-c", wrapped], "", [], log)?
+        if code == 126u8 || code == 127u8 {
+            fail OpError { message: "Operation canceled at administrator authorization prompt." }
+        }
+        if code != 0u8 {
+            fail OpError { message: "Administrator command failed (exit code $code)." }
+        }
+        return
+    }
+
     let stamp = std.time.wall_ns()
     let pid = std.sys.Process.pid()
     let log_path = "/tmp/nix-app-store-priv-$pid-$stamp.log"

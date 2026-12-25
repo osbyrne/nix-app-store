@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Nix App Store
+GenericName=Software Store
+Comment=Declarative App Store for Nix, Flakes, and GitHub Releases
+Exec=nix-app-store %u
+Icon=dev.osbyrne.NixAppStore
+Terminal=false
+Categories=System;PackageManager;GTK;
+Keywords=nix;nixpkgs;flake;apps;store;software;
+MimeType=x-scheme-handler/nix-app-store;
+StartupNotify=true
+StartupWMClass=dev.osbyrne.NixAppStore

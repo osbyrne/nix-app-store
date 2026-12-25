@@ -329,9 +329,72 @@ pub fn parse_github_release_json(json_str: str) -> ParsedGithubRelease fails { O
     }
 }
 
+fn score_linux_asset(name: str, arch: str, preferred_name: str) -> i64 {
+    let lower = ascii_lower(name)
+    let is_appimage = lower.ends_with(".appimage")
+    let is_tar = lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".tar.xz") || lower.ends_with(".txz")
+    let is_zip = lower.ends_with(".zip")
+    if !is_appimage && !is_tar && !is_zip { return -1 }
+
+    if lower.ends_with(".sig") || lower.ends_with(".asc") || lower.ends_with(".sha256") || lower.ends_with(".zsync") || lower.ends_with(".blockmap") {
+        return -1
+    }
+    if !preferred_name.is_empty() && ascii_lower(preferred_name.trim()) == lower {
+        return 1000
+    }
+    if lower.contains("darwin") || lower.contains("macos") || lower.contains("osx") || lower.contains("windows") || lower.contains("win32") || lower.contains("win64") || lower.contains("freebsd") || lower.contains("source") || lower.contains("symbols") {
+        return -1
+    }
+
+    let want_arm = arch.starts_with("aarch64")
+    let has_arm = lower.contains("arm64") || lower.contains("aarch64")
+    let has_x86 = lower.contains("x86_64") || lower.contains("amd64") || lower.contains("x64")
+    if want_arm && has_x86 && !has_arm { return -1 }
+    if !want_arm && has_arm && !has_x86 { return -1 }
+
+    let has_linux = lower.contains("linux")
+    let score = 0i64
+    if want_arm && has_arm {
+        score += 120
+    } else if !want_arm && has_x86 {
+        score += 120
+    } else if is_appimage {
+        score += 70
+    } else if has_linux {
+        score += 50
+    } else {
+        return -1
+    }
+
+    if is_appimage {
+        score += 30
+    } else if has_linux {
+        score += 15
+    }
+    score
+}
+
+pub fn select_linux_asset(
+    assets: Vec<GithubReleaseAsset>,
+    arch: str,
+    preferred_name: str,
+) -> Option<GithubReleaseAsset> {
+    let best_score = -1i64
+    let best: Option<GithubReleaseAsset> = .None
+    for asset in assets {
+        if !is_valid_github_download_url(asset.download_url) { continue }
+        let sc = score_linux_asset(asset.name, arch, preferred_name)
+        if sc > best_score {
+            best_score = sc
+            best = .Some(asset.clone())
+        }
+    }
+    best
+}
+
 fn curl_https_get(url: str) -> str needs { std.sys.Env, std.sys.Process } fails { OpError } {
     let res = run_capturing(
-        "/usr/bin/curl",
+        "curl",
         [
             "-q",
             "-fsSL",
@@ -370,9 +433,19 @@ pub fn resolve_github_release(
     let json_text = curl_https_get(api_url)?
     let release = parse_github_release_json(json_text)?
 
-    let .Some(selected) = select_macos_arm64_asset(release.assets, preferred_asset) else {
+    let selected_opt = if std.os.linux() {
+        select_linux_asset(release.assets, current_architecture(), preferred_asset)
+    } else {
+        select_macos_arm64_asset(release.assets, preferred_asset)
+    }
+    let .Some(selected) = selected_opt else {
+        let expected = if std.os.linux() {
+            "Linux (${current_architecture()} .AppImage, .tar.gz, .tar.xz, or .zip)"
+        } else {
+            "Apple Silicon macOS (.zip or .dmg)"
+        }
         fail OpError {
-            message: "Release ${release.tag} of $repo does not include a compatible Apple Silicon macOS (.zip or .dmg) build."
+            message: "Release ${release.tag} of $repo does not include a compatible $expected build."
         }
     }
 
