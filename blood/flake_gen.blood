@@ -1,0 +1,170 @@
+namespace nix_app_store
+
+pub const MANAGED_HEADER_MARKER: str = "# Managed by Nix App Store"
+
+@derive(Eq)
+pub struct StoreFlakeParameters {
+    pub host_name: str
+    pub username: str
+    pub architecture: str = "aarch64-darwin"
+    pub allow_unfree: bool = true
+    pub use_determinate_nix: bool = true
+}
+
+pub fn escape_nix_string(value: str) -> str {
+    value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace(r"${", r"\${")
+}
+
+pub fn is_managed_store_flake(flake_path: str) -> bool needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(flake_path)? } catch {
+        std.sys.IoError { .. } => return false
+        std.Malformed { .. } => return false
+    }
+    text.contains(MANAGED_HEADER_MARKER)
+}
+
+struct FlakeInputEntry {
+    name: str
+    url: str
+}
+
+pub fn generate_flake_nix(manifest: StoreManifest, params: StoreFlakeParameters) -> str {
+    let inputs_map: Map<str, str> = Map.new()
+    for app in manifest.apps {
+        if app.kind == .Flake && !app.input_name.is_empty() && !app.flake_url.is_empty() {
+            inputs_map.insert(app.input_name.clone(), app.flake_url.clone())
+        }
+    }
+
+    let sorted_inputs: Vec<FlakeInputEntry> = []
+    let keys = inputs_map.keys()
+    keys.sort()
+    for k in keys {
+        if inputs_map.get_cloned(k) is .Some(url) {
+            sorted_inputs.push(FlakeInputEntry { name: k.clone(), url })
+        }
+    }
+
+    let input_lines: Vec<str> = [
+        "    nixpkgs.url = \"github:NixOS/nixpkgs/nixpkgs-unstable\";",
+        "    nix-darwin.url = \"github:nix-darwin/nix-darwin/master\";",
+        "    nix-darwin.inputs.nixpkgs.follows = \"nixpkgs\";",
+    ]
+    for inp in sorted_inputs {
+        input_lines.push("    ${inp.name}.url = \"${escape_nix_string(inp.url)}\";")
+    }
+
+    let nix_config_block = if params.use_determinate_nix {
+        "          # Determinate Nix manages the Nix daemon and /etc/nix/nix.conf on macOS.\n          nix.enable = false;"
+    } else {
+        "          nix.settings.experimental-features = [ \"nix-command\" \"flakes\" ];"
+    }
+
+    let escaped_host = escape_nix_string(params.host_name)
+    let escaped_user = escape_nix_string(params.username)
+    let escaped_arch = escape_nix_string(params.architecture)
+    let allow_unfree_str = if params.allow_unfree { "true" } else { "false" }
+    let inputs_joined = std.text.join(input_lines, "\n")
+
+    let b = std.text.Builder.with_capacity(2048)
+    b.push_str("$MANAGED_HEADER_MARKER - edit apps.json or manage apps via the Nix App Store app.\n")
+    b.push_str("{\n")
+    b.push_str("  description = \"Nix App Store managed macOS configuration\";\n\n")
+    b.push_str("  inputs = {\n")
+    b.push_str("$inputs_joined\n")
+    b.push_str("  };\n\n")
+    b.push_str("  outputs =\n")
+    b.push_str("    inputs@{\n")
+    b.push_str("      self,\n")
+    b.push_str("      nixpkgs,\n")
+    b.push_str("      nix-darwin,\n")
+    b.push_str("      ...\n")
+    b.push_str("    }:\n")
+    b.push_str("    let\n")
+    b.push_str("      system = \"$escaped_arch\";\n")
+    b.push_str("      manifest =\n")
+    b.push_str("        if builtins.pathExists ./apps.json then\n")
+    b.push_str("          builtins.fromJSON (builtins.readFile ./apps.json)\n")
+    b.push_str("        else\n")
+    b.push_str("          { apps = [ ]; };\n")
+    b.push_str("      manifestApps = manifest.apps or [ ];\n")
+    b.push_str("    in\n")
+    b.push_str("    {\n")
+    b.push_str("      darwinConfigurations.\"$escaped_host\" = nix-darwin.lib.darwinSystem {\n")
+    b.push_str("        inherit system;\n")
+    b.push_str("        modules = [\n")
+    b.push_str("          (\n")
+    b.push_str("            { pkgs, lib, ... }:\n")
+    b.push_str("            let\n")
+    b.push_str("              resolveNixpkgs =\n")
+    b.push_str("                app:\n")
+    b.push_str("                let\n")
+    b.push_str("                  parts = lib.splitString \".\" (app.attr or \"\");\n")
+    b.push_str("                in\n")
+    b.push_str("                if parts == [ \"\" ] then null else lib.attrByPath parts null pkgs;\n\n")
+    b.push_str("              resolveFlake =\n")
+    b.push_str("                app:\n")
+    b.push_str("                let\n")
+    b.push_str("                  inputName = app.inputName or null;\n")
+    b.push_str("                  outAttr = app.outputAttr or \"default\";\n")
+    b.push_str("                  flakeInput = if inputName != null && builtins.hasAttr inputName inputs then inputs.$${inputName} else null;\n")
+    b.push_str("                  sysPkgs =\n")
+    b.push_str("                    if flakeInput != null && flakeInput ? packages && builtins.hasAttr system flakeInput.packages then\n")
+    b.push_str("                      flakeInput.packages.$${system}\n")
+    b.push_str("                    else\n")
+    b.push_str("                      { };\n")
+    b.push_str("                in\n")
+    b.push_str("                if outAttr == \"default\" && sysPkgs ? default-bin then\n")
+    b.push_str("                  builtins.trace \"Using prebuilt $${inputName}#default-bin for $${system}\" sysPkgs.default-bin\n")
+    b.push_str("                else\n")
+    b.push_str("                  sysPkgs.$${outAttr} or (throw \"Missing package $${outAttr} for $${system}\");\n\n")
+    b.push_str("              resolvedPackages = builtins.filter (p: p != null) (\n")
+    b.push_str("                map (\n")
+    b.push_str("                  app:\n")
+    b.push_str("                  if (app.kind or \"nixpkgs\") == \"flake\" then\n")
+    b.push_str("                    resolveFlake app\n")
+    b.push_str("                  else\n")
+    b.push_str("                    resolveNixpkgs app\n")
+    b.push_str("                ) manifestApps\n")
+    b.push_str("              );\n")
+    b.push_str("            in\n")
+    b.push_str("            {\n")
+    b.push_str("$nix_config_block\n\n")
+    b.push_str("              nixpkgs.config.allowUnfree = $allow_unfree_str;\n")
+    b.push_str("              nixpkgs.hostPlatform = system;\n\n")
+    b.push_str("              system.primaryUser = \"$escaped_user\";\n")
+    b.push_str("              system.stateVersion = 6;\n\n")
+    b.push_str("              networking.hostName = \"$escaped_host\";\n\n")
+    b.push_str("              security.pam.services.sudo_local.touchIdAuth = lib.mkDefault true;\n\n")
+    b.push_str("              environment.systemPackages = resolvedPackages;\n")
+    b.push_str("            }\n")
+    b.push_str("          )\n")
+    b.push_str("        ];\n")
+    b.push_str("      };\n")
+    b.push_str("    };\n")
+    b.push_str("}\n")
+    b.finish()
+}
+
+pub fn existing_dotfiles_module_snippet(flake_path: str, host_name: str) -> str {
+    let ep = escape_nix_string(flake_path)
+    let eh = escape_nix_string(host_name)
+    let b = std.text.Builder.with_capacity(512)
+    b.push_str("# Add to your existing nix-darwin flake.nix inputs:\n")
+    b.push_str("nix-app-store.url = \"github:osbyrne/nix-app-store\";\n\n")
+    b.push_str("# Add to your darwinSystem modules:\n")
+    b.push_str("nix-app-store.darwinModules.default\n")
+    b.push_str("({ ... }: {\n")
+    b.push_str("  services.nix-app-store = {\n")
+    b.push_str("    enable = true;\n")
+    b.push_str("    flakePath = \"$ep\";\n")
+    b.push_str("    hostName = \"$eh\";\n")
+    b.push_str("    # Optional: let Nix App Store manage apps via apps.json inside your flake:\n")
+    b.push_str("    manifestFile = ./apps.json;\n")
+    b.push_str("  };\n")
+    b.push_str("})")
+    b.finish()
+}

@@ -1,0 +1,148 @@
+namespace nix_app_store
+
+fn curated(name: str, attr: str, summary: str, category: AppCategory, symbol: str) -> CatalogApp {
+    CatalogApp {
+        id: attr.clone()
+        name: name.clone()
+        attr: attr.clone()
+        summary: summary.clone()
+        category
+        symbol_name: symbol.clone()
+    }
+}
+
+pub fn curated_apps() -> Vec<CatalogApp> {
+    [
+        // Productivity
+        curated("Raycast", "raycast", "Blazingly fast launcher and command bar for macOS", .Productivity, "bolt.circle.fill"),
+        curated("Obsidian", "obsidian", "Local-first Markdown knowledge base and note taking", .Productivity, "doc.text.fill"),
+        curated("Bitwarden", "bitwarden-desktop", "Open-source password manager for all your devices", .Productivity, "lock.shield.fill"),
+        curated("AeroSpace", "aerospace", "i3-like tiling window manager built natively for macOS", .Productivity, "macwindow.split.2x1"),
+        curated("Rectangle", "rectangle", "Move and resize macOS windows with keyboard shortcuts", .Productivity, "rectangle.split.2x2.fill"),
+
+        // Developer Tools
+        curated("Ghostty", "ghostty", "Fast, native, GPU-accelerated terminal emulator", .Developer, "terminal.fill"),
+        curated("Zed", "zed-editor", "High-performance, multiplayer code editor written in Rust", .Developer, "chevron.left.forwardslash.chevron.right"),
+        curated("Visual Studio Code", "vscode", "Extensible code editor by Microsoft", .Developer, "curlybraces.square.fill"),
+        curated("OrbStack", "orbstack", "Fast, light way to run Docker containers and Linux VMs on Mac", .Developer, "shippingbox.fill"),
+        curated("WezTerm", "wezterm", "GPU-accelerated terminal emulator and multiplexer in Rust", .Developer, "apple.terminal.fill"),
+        curated("Alacritty", "alacritty", "Minimal, GPU-accelerated terminal emulator", .Developer, "terminal"),
+        curated("Kitty", "kitty", "Fast, feature-rich GPU-based terminal emulator", .Developer, "terminal.fill"),
+        curated("Bruno", "bruno", "Fast, Git-friendly open-source API client", .Developer, "network"),
+        curated("TablePlus", "tableplus", "Native GUI client for Postgres, MySQL, SQLite, and more", .Developer, "cylinder.split.1x2.fill"),
+        curated("UTM", "utm", "Full-featured virtual machine host for Apple Silicon and Intel", .Developer, "desktopcomputer"),
+
+        // Browsers
+        curated("Firefox", "firefox-bin", "Fast, independent, privacy-respecting web browser", .Browsers, "flame.fill"),
+        curated("Brave", "brave", "Privacy-oriented Chromium browser with built-in ad blocking", .Browsers, "shield.lefthalf.filled"),
+
+        // Communication
+        curated("Slack", "slack", "Team messaging and workplace collaboration", .Communication, "number.square.fill"),
+        curated("Discord", "discord", "Voice, video, and text chat for communities", .Communication, "headphones.circle.fill"),
+        curated("Telegram", "telegram-desktop", "Fast, cloud-synced desktop messaging app", .Communication, "paperplane.fill"),
+
+        // Media & Design
+        curated("IINA", "iina", "Modern native media player built specifically for macOS", .Media, "play.circle.fill"),
+        curated("VLC", "vlc-bin", "Universal open-source multimedia player", .Media, "film.fill"),
+        curated("Spotify", "spotify", "Music and podcast streaming desktop app", .Media, "music.note.list"),
+        curated("Blender", "blender", "Free and open-source 3D creation suite", .Media, "cube.transparent.fill"),
+        curated("GIMP", "gimp", "GNU Image Manipulation Program", .Media, "paintbrush.fill"),
+        curated("Inkscape", "inkscape", "Open-source SVG vector graphics editor", .Media, "scribble.variable"),
+
+        // Utilities
+        curated("Stats", "stats", "Native macOS system monitor in your menu bar", .Utilities, "gauge.with.dots.needle.67percent"),
+        curated("Ice", "ice-bar", "Powerful open-source menu bar manager for macOS", .Utilities, "menubar.rectangle"),
+        curated("Maccy", "maccy", "Lightweight open-source clipboard manager for macOS", .Utilities, "doc.on.clipboard.fill"),
+        curated("AltTab", "alt-tab-macos", "Windows-style Alt-Tab window switcher for macOS", .Utilities, "rectangle.on.rectangle"),
+        curated("Wireshark", "wireshark", "Network protocol analyzer and packet inspector", .Utilities, "waveform.path.ecg"),
+    ]
+}
+
+pub fn filtered_curated(category: AppCategory, query: str) -> Vec<CatalogApp> {
+    let trimmed = ascii_lower(query.trim())
+    let out: Vec<CatalogApp> = []
+    for app in curated_apps() {
+        if category != .All && app.category != category { continue }
+        if trimmed.is_empty()
+            || ascii_lower(app.name).contains(trimmed)
+            || ascii_lower(app.attr).contains(trimmed)
+            || ascii_lower(app.summary).contains(trimmed)
+        {
+            out.push(app.clone())
+        }
+    }
+    out
+}
+
+fn strip_legacy_packages_prefix(full_attr: str) -> str {
+    if !full_attr.starts_with("legacyPackages.") {
+        return full_attr.clone()
+    }
+    let first_dot = 14u64
+    let second_dot = try { full_attr.find_from(".", first_dot + 1)? } catch { NotFound => return full_attr.clone() }
+    if second_dot + 1 >= full_attr.len() { return "" }
+    full_attr[second_dot + 1..full_attr.len()].clone()
+}
+
+pub fn parse_nix_search_json(json_str: str, query: str, limit: u64) -> Vec<CatalogApp> fails { std.json.Bad } {
+    let root = std.json.Value.parse(json_str)?
+    let lowered_query = ascii_lower(query.trim())
+    let mapped: Vec<CatalogApp> = []
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let full_attr = keys.get(i)
+            let entry = values.get(i)
+            let attr = strip_legacy_packages_prefix(full_attr)
+            if attr.is_empty() { continue }
+            let pname = jstr(entry, "pname")
+            let version = jstr(entry, "version")
+            let desc = jstr(entry, "description")
+            let display_name = if pname.is_empty() { attr.clone() } else { pname }
+            let summary = if desc.is_empty() { "Nix package $attr" } else { desc }
+            mapped.push(CatalogApp {
+                id: attr.clone()
+                name: display_name
+                attr
+                summary
+                category: .All
+                symbol_name: "shippingbox.fill"
+                version
+                is_from_live_search: true
+            })
+        }
+    }
+
+    mapped.sort_by { lhs, rhs =>
+        let la = ascii_lower(lhs.attr)
+        let ln = ascii_lower(lhs.name)
+        let ra = ascii_lower(rhs.attr)
+        let rn = ascii_lower(rhs.name)
+
+        let l_exact = la == lowered_query || ln == lowered_query
+        let r_exact = ra == lowered_query || rn == lowered_query
+        if l_exact != r_exact {
+            return if l_exact { Ordering.Less } else { Ordering.Greater }
+        }
+
+        let l_prefix = la.starts_with(lowered_query)
+        let r_prefix = ra.starts_with(lowered_query)
+        if l_prefix != r_prefix {
+            return if l_prefix { Ordering.Less } else { Ordering.Greater }
+        }
+
+        let l_depth = lhs.attr.count(".")
+        let r_depth = rhs.attr.count(".")
+        if l_depth != r_depth {
+            return if l_depth < r_depth { Ordering.Less } else { Ordering.Greater }
+        }
+
+        std.text.cmp(la, ra)
+    }
+
+    if mapped.len() <= limit { return mapped }
+    let trimmed: Vec<CatalogApp> = []
+    for i in 0..limit {
+        trimmed.push(mapped[i].clone())
+    }
+    trimmed
+}

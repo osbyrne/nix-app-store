@@ -1,0 +1,370 @@
+namespace nix_app_store
+
+pub const EXTERNAL_SOURCES_FILE: str = "external-sources.json"
+
+pub fn external_sources_path(flake_dir: str) -> str {
+    std.path.join(flake_dir, EXTERNAL_SOURCES_FILE)
+}
+
+pub fn load_external_sources(flake_dir: str) -> ExternalSourceCatalog needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(external_sources_path(flake_dir))? } catch {
+        std.sys.IoError { .. } => return ExternalSourceCatalog {}
+        std.Malformed { .. } => return ExternalSourceCatalog {}
+    }
+    try { decode_external_catalog_json(text)? } catch { _ => ExternalSourceCatalog {} }
+}
+
+pub fn save_external_sources(flake_dir: str, catalog: ExternalSourceCatalog) needs { std.sys.Fs } fails { OpError } {
+    try { std.sys.Fs.make_dir_all(flake_dir)? } catch {
+        e => fail OpError { message: "Failed to create directory $flake_dir: ${io_err_msg(e)}" }
+    }
+    let text = encode_external_catalog_json(catalog)
+    let bytes = std.bytes.of_str(text)
+    try { std.sys.Fs.write_atomic(external_sources_path(flake_dir), bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to save external-sources.json: ${io_err_msg(e)}" }
+    }
+}
+
+pub fn add_external_source(flake_dir: str, source: ExternalPackageSource) -> ExternalSourceCatalog needs { std.sys.Fs } fails { OpError } {
+    let catalog = load_external_sources(flake_dir)
+    let kept: Vec<ExternalPackageSource> = []
+    for s in catalog.sources {
+        if s.id != source.id {
+            kept.push(s.clone())
+        }
+    }
+    kept.push(source.clone())
+    kept.sort_by { a, b => cmp_ascii_case_insensitive(a.name, b.name) }
+    catalog.sources = move kept
+    save_external_sources(flake_dir, catalog)?
+    catalog
+}
+
+pub fn remove_external_source(flake_dir: str, id: str) -> ExternalSourceCatalog needs { std.sys.Fs } fails { OpError } {
+    let catalog = load_external_sources(flake_dir)
+    let kept: Vec<ExternalPackageSource> = []
+    for s in catalog.sources {
+        if s.id != id {
+            kept.push(s.clone())
+        }
+    }
+    catalog.sources = move kept
+    save_external_sources(flake_dir, catalog)?
+    catalog
+}
+
+pub fn resolved_source_directory(source: ExternalPackageSource) -> str needs { std.sys.Env, std.sys.Fs } {
+    let p = expand_tilde(source.source_path)
+    if file_exists(p) && !is_directory(p) {
+        return std.path.parent(p) ?? p
+    }
+    p
+}
+
+pub fn nix_build_file_path(source: ExternalPackageSource) -> str needs { std.sys.Env, std.sys.Fs } {
+    let p = expand_tilde(source.source_path)
+    if file_exists(p) && !is_directory(p) {
+        return p
+    }
+    std.path.join(p, "default.nix")
+}
+
+pub fn strip_output_suffix(version: str) -> str {
+    let suffixes = ["-bin", "-man", "-dev", "-lib", "-out"]
+    for suf in suffixes {
+        if version.ends_with(suf) && version.len() > suf.len() {
+            return version[0..version.len() - suf.len()].clone()
+        }
+    }
+    version.clone()
+}
+
+pub fn external_canonical_key(pname: str) -> str {
+    ascii_lower(pname)
+}
+
+pub fn external_match_keys(pname: str) -> Vec<str> {
+    let lower = external_canonical_key(pname)
+    let keys: Vec<str> = [lower.clone()]
+    let suffixes = ["-bin", "-desktop", "-man", "-dev", "-lib"]
+    for suf in suffixes {
+        if lower.ends_with(suf) && lower.len() > suf.len() {
+            keys.push(lower[0..lower.len() - suf.len()].clone())
+        }
+    }
+    keys
+}
+
+pub fn parse_drv_name_fallback(drv_name: str) -> (str, str) {
+    let dash = try { drv_name.rfind("-")? } catch { NotFound => return (drv_name.clone(), "") }
+    if dash + 1 >= drv_name.len() { return (drv_name.clone(), "") }
+    let first = drv_name.byte(dash + 1)
+    if !is_ascii_digit(first) {
+        return (drv_name.clone(), "")
+    }
+    (drv_name[0..dash].clone(), drv_name[dash + 1..drv_name.len()].clone())
+}
+
+pub fn parse_store_path(path: str) -> Option<(str, str)> {
+    for comp in path.split("/") {
+        if comp.len() > 33 && comp.byte(32) == 45u8 {
+            let drv_name = comp[33..comp.len()].clone()
+            let (pname, version) = parse_drv_name_fallback(drv_name)
+            if !pname.is_empty() {
+                return .Some((pname, strip_output_suffix(version)))
+            }
+        }
+    }
+    .None
+}
+
+struct RawExternalPkg {
+    pname: str
+    version: str
+}
+
+fn decode_raw_external_pkgs(json_str: str) -> Vec<RawExternalPkg> {
+    let root = std.json.Value.parse(json_str) ?? std.json.Value.Null
+    let out: Vec<RawExternalPkg> = []
+    if root is .List { items } {
+        for i in 0..items.len() {
+            let it = items.get(i)
+            let pname = jstr(it, "pname")
+            let version = strip_output_suffix(jstr(it, "version"))
+            if !pname.is_empty() {
+                out.push(RawExternalPkg { pname, version })
+            }
+        }
+    }
+    out
+}
+
+const EXTRACT_EXTERNAL_EXPR: str = "p:\nlet\n  extract = x:\n    if builtins.isAttrs x && (x ? name || x ? pname) then\n      let\n        rawName = x.name or ((x.pname or \"unknown\") + \"-\" + (x.version or \"\"));\n        parsed = builtins.parseDrvName rawName;\n      in {\n        pname = x.pname or parsed.name;\n        version = x.version or parsed.version;\n      }\n    else null;\n  root = if builtins.isFunction p then p {} else p;\n  chosen =\n    if builtins.isList root then root\n    else if root ? paths then root.paths\n    else if root ? packages then root.packages\n    else [ root ];\nin builtins.filter (x: x != null) (map extract chosen)"
+
+fn evaluate_available_external(
+    config: AppConfig,
+    source: ExternalPackageSource,
+) -> Vec<RawExternalPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let cwd = resolved_source_directory(source)
+    let res = match source.kind {
+        .Flake => {
+            let attr = if source.output_attr.is_empty() { "default" } else { source.output_attr.clone() }
+            run_capturing(
+                config.nix_bin,
+                [
+                    "--extra-experimental-features", "nix-command flakes",
+                    "eval", "--json", "path:$cwd#$attr",
+                    "--apply", EXTRACT_EXTERNAL_EXPR,
+                ],
+                cwd,
+                [],
+            )?
+        }
+        .NixBuild => {
+            let file = nix_build_file_path(source)
+            let escaped = escape_nix_string(file)
+            let attr = source.package_attr.trim()
+            let root_expr = if attr.is_empty() {
+                "root"
+            } else {
+                let parts = attr.split(".")
+                for part in parts {
+                    if part.is_empty() {
+                        fail OpError { message: "Invalid package attr '$attr' for ${source.name}." }
+                    }
+                    for i in 0..part.len() {
+                        let b = part.byte(i)
+                        if !(is_ascii_alnum(b) || b == 95u8 || b == 45u8) {
+                            fail OpError { message: "Invalid package attr '$attr' for ${source.name}." }
+                        }
+                    }
+                }
+                "root.${std.text.join(parts, ".")}"
+            }
+            let expr = "let\n  v = import (builtins.toPath \"$escaped\");\n  root = if builtins.isFunction v then v {} else v;\n  selected = $root_expr;\nin selected"
+            run_capturing(
+                config.nix_bin,
+                [
+                    "--extra-experimental-features", "nix-command flakes",
+                    "eval", "--json", "--impure", "--expr", expr,
+                    "--apply", EXTRACT_EXTERNAL_EXPR,
+                ],
+                cwd,
+                [],
+            )?
+        }
+    }
+    if res.exit_code != 0u8 {
+        fail OpError { message: "Failed to evaluate ${source.name}: ${res.stderr.trim()}" }
+    }
+    decode_raw_external_pkgs(res.stdout)
+}
+
+fn packages_from_store_references(
+    config: AppConfig,
+    store_path: str,
+    cwd: str,
+) -> Vec<RawExternalPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let nix_dir = std.path.parent(config.nix_bin) ?? "/nix/var/nix/profiles/default/bin"
+    let cand = std.path.join(nix_dir, "nix-store")
+    let nix_store_bin = if is_executable_file(cand) { cand } else { "/nix/var/nix/profiles/default/bin/nix-store" }
+
+    let refs = run_capturing(nix_store_bin, ["-q", "--references", store_path.clone()], cwd, [])?
+    if refs.exit_code != 0u8 {
+        fail OpError { message: "nix-store --references failed: ${refs.stderr.trim()}" }
+    }
+
+    let seen: Set<str> = Set.new()
+    let names: Vec<str> = []
+    for line in refs.stdout.lines() {
+        let parts = line.trim().split("/")
+        if parts.is_empty() { continue }
+        let comp = parts[parts.len() - 1]
+        if comp.len() <= 33 { continue }
+        let name = comp[33..comp.len()].clone()
+        if !name.is_empty() && !seen.contains(name) {
+            seen.insert(name.clone())
+            names.push(move name)
+        }
+    }
+    if names.is_empty() { return [] }
+    names.sort()
+
+    let encoded_names: Vec<str> = []
+    for n in names { encoded_names.push(std.json.encode(n)) }
+    let names_json = "[${std.text.join(encoded_names, ",")}]"
+
+    let eval_expr = "let names = builtins.fromJSON (builtins.getEnv \"NIX_APP_STORE_STORE_NAMES\"); in map (n: let p = builtins.parseDrvName n; in { pname = p.name; version = p.version; }) names"
+    let eval = run_capturing(
+        config.nix_bin,
+        ["--extra-experimental-features", "nix-command flakes", "eval", "--json", "--impure", "--expr", eval_expr],
+        cwd,
+        [("NIX_APP_STORE_STORE_NAMES", names_json)],
+    )?
+    if eval.exit_code != 0u8 { return [] }
+    decode_raw_external_pkgs(eval.stdout)
+}
+
+fn packages_from_bin_symlinks(profile_path: str) -> Vec<RawExternalPkg> needs { std.sys.Fs } {
+    let bin_dir = std.path.join(profile_path, "bin")
+    let entries = try { std.sys.Fs.list(bin_dir)? } catch { _ => return [] }
+    let results: Vec<RawExternalPkg> = []
+    let seen: Set<str> = Set.new()
+    for ent in entries {
+        let full = std.path.join(bin_dir, ent.name)
+        let resolved = try { std.sys.Fs.resolve(full)? } catch {
+            _ => try { std.sys.Fs.read_link(full)? } catch { _ => full.clone() }
+        }
+        if parse_store_path(resolved) is .Some((pname, version)) {
+            let key = external_canonical_key(pname)
+            if !seen.contains(key) {
+                seen.insert(key)
+                results.push(RawExternalPkg { pname, version })
+            }
+        }
+    }
+    results
+}
+
+fn installed_external_packages(
+    config: AppConfig,
+    source: ExternalPackageSource,
+) -> Vec<RawExternalPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let profile = source.profile_path.trim()
+    if profile.is_empty() { return [] }
+    let expanded = expand_tilde(profile)
+    let link_exists = try {
+        let _ = std.sys.Fs.lstat(expanded)?
+        true
+    } catch { _ => false }
+    if !file_exists(expanded) && !link_exists {
+        fail OpError { message: "Active profile does not exist at $expanded." }
+    }
+    let store_path = try { std.sys.Fs.resolve(expanded)? } catch { _ => expanded.clone() }
+    if expanded.ends_with(".app") || store_path.ends_with(".app") {
+        if parse_store_path(store_path) is .Some((pname, version)) {
+            return [RawExternalPkg { pname, version }]
+        }
+    }
+    let cwd = resolved_source_directory(source)
+    let from_refs = try { packages_from_store_references(config, store_path, cwd)? } catch { _ => [] }
+    if !from_refs.is_empty() { return from_refs }
+    packages_from_bin_symlinks(expanded)
+}
+
+pub fn check_external_source(
+    config: AppConfig,
+    source: ExternalPackageSource,
+    log: LogTarget,
+) -> ExternalSourceCheckResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    emit_log(log, "Checking external source ${source.name} (${external_source_summary(source)})...")
+    let available = evaluate_available_external(config, source)?
+    let installed = installed_external_packages(config, source)?
+    emit_log(log, "Found ${installed.len()} active package(s) and ${available.len()} available package(s) for ${source.name}.")
+
+    let installed_by_key: Map<str, RawExternalPkg> = Map.new()
+    for pkg in installed {
+        if pkg.pname.is_empty() { continue }
+        for k in external_match_keys(pkg.pname) {
+            if installed_by_key.get_view(k).is_none() {
+                installed_by_key.insert(k.clone(), pkg.clone())
+            }
+        }
+    }
+
+    let seen: Set<str> = Set.new()
+    let packages: Vec<ExternalSourcePackage> = []
+
+    for avail in available {
+        let key = external_canonical_key(avail.pname)
+        if seen.contains(key) { continue }
+        seen.insert(key)
+
+        let cur_ver = ""
+        let is_inst = false
+        for mk in external_match_keys(avail.pname) {
+            if installed_by_key.get_cloned(mk) is .Some(found) {
+                cur_ver = found.version
+                is_inst = true
+                break
+            }
+        }
+        packages.push(ExternalSourcePackage {
+            source_id: source.id.clone()
+            source_name: source.name.clone()
+            pname: avail.pname.clone()
+            current_version: cur_ver
+            available_version: avail.version.clone()
+            is_installed: is_inst
+        })
+    }
+
+    for active in installed {
+        let key = external_canonical_key(active.pname)
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        packages.push(ExternalSourcePackage {
+            source_id: source.id.clone()
+            source_name: source.name.clone()
+            pname: active.pname.clone()
+            current_version: active.version.clone()
+            available_version: ""
+            is_installed: true
+        })
+    }
+
+    packages.sort_by { lhs, rhs =>
+        let lu = external_pkg_has_update(lhs)
+        let ru = external_pkg_has_update(rhs)
+        if lu != ru { return if lu { Ordering.Less } else { Ordering.Greater } }
+        if lhs.is_installed != rhs.is_installed { return if lhs.is_installed { Ordering.Less } else { Ordering.Greater } }
+        cmp_ascii_case_insensitive(lhs.pname, rhs.pname)
+    }
+
+    ExternalSourceCheckResult {
+        checked_at: now_iso8601()
+        source_id: source.id.clone()
+        source_name: source.name.clone()
+        packages
+    }
+}

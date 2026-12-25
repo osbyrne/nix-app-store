@@ -35,14 +35,25 @@ if [[ "$IDENTITY" != "-" ]] && ! security find-identity -v -p codesigning | grep
   exit 1
 fi
 
-echo "==> Building $APP_NAME $VERSION (universal: arm64 + x86_64)..."
+echo "==> Building $APP_NAME $VERSION (macos-arm64)..."
 cd "$ROOT_DIR"
-swift build -c release --arch arm64 --arch x86_64
-BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
-BINARY_PATH="$BIN_DIR/$EXEC_NAME"
+"$ROOT_DIR/scripts/blood.sh" build
+
+BUILT_APP="$ROOT_DIR/target/release/$APP_NAME.app"
+BINARY_PATH="$BUILT_APP/Contents/MacOS/$EXEC_NAME"
+UPDATER_DYLIB="$BUILT_APP/Contents/Frameworks/libmac_app_updater.dylib"
 
 if [[ ! -f "$BINARY_PATH" ]]; then
   echo "Error: expected binary not found at $BINARY_PATH" >&2
+  exit 1
+fi
+if [[ ! -f "$UPDATER_DYLIB" ]]; then
+  echo "Error: expected updater library not found at $UPDATER_DYLIB (ensure cargo is installed)" >&2
+  exit 1
+fi
+if otool -L "$BINARY_PATH" "$UPDATER_DYLIB" | grep -q '/nix/store/'; then
+  echo "Error: release binary links against /nix/store/:" >&2
+  otool -L "$BINARY_PATH" "$UPDATER_DYLIB" >&2
   exit 1
 fi
 
@@ -50,31 +61,24 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
 APP_DIR="$OUT_DIR/$APP_NAME.app"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-
-cp "$BINARY_PATH" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
-cp "$ROOT_DIR/update-ed25519.pub" "$APP_DIR/Contents/Resources/"
-cp "$ROOT_DIR/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
-cp "$ROOT_DIR/Resources/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
-cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp -R "$BUILT_APP" "$APP_DIR"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP_DIR/Contents/Info.plist"
 fi
 
-CARGO_TARGET_DIR="$ROOT_DIR/.build/updater" "$ROOT_DIR/.build/checkouts/mac-app-updater/build-library.sh" \
-  "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
 sign_args=(--force --sign "$IDENTITY")
 if [[ "$IDENTITY" != "-" ]]; then
   sign_args+=(--options runtime --timestamp)
 fi
 codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 codesign "${sign_args[@]}" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 file "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 
-ZIP_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-universal.zip"
+ZIP_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-macos-arm64.zip"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nix-app-store.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 if [[ "$IDENTITY" != "-" ]]; then
@@ -92,7 +96,7 @@ mkdir "$DMG_STAGING"
 cp -R "$APP_DIR" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 
-DMG_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-universal.dmg"
+DMG_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-macos-arm64.dmg"
 echo "==> Creating $DMG_PATH..."
 hdiutil create \
   -volname "$APP_NAME" \

@@ -1,0 +1,126 @@
+namespace nix_app_store
+
+@derive(Eq)
+pub struct AppConfig {
+    pub flake_path: str
+    pub host_name: str
+    pub nix_bin: str = "/nix/var/nix/profiles/default/bin/nix"
+    pub darwin_rebuild_bin: str = "/run/current-system/sw/bin/darwin-rebuild"
+    pub allow_unfree: bool = true
+    pub update_check_interval_seconds: u64 = 86400u64
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "/tmp"
+}
+
+pub fn expand_tilde(path: str) -> str needs { std.sys.Env } {
+    let trimmed = path.trim()
+    if trimmed == "~" { return home_dir() }
+    if trimmed.starts_with("~/") {
+        return std.path.join(home_dir(), trimmed[2..trimmed.len()].clone())
+    }
+    trimmed
+}
+
+pub fn default_store_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), ".config/nix-app-store")
+}
+
+pub fn settings_file_path() -> str needs { std.sys.Env } {
+    std.path.join(default_store_path(), "settings.json")
+}
+
+pub fn default_host_name() -> str needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command("/bin/hostname")
+    std.sys.arg(mut cmd, "-s")
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return "mac"
+    }
+    let raw = out.stdout.trim()
+    if raw.is_empty() { return "mac" }
+    let parts = raw.split(".")
+    let first = if parts.is_empty() { raw } else { parts[0].trim() }
+    if first.is_empty() { "mac" } else { first }
+}
+
+pub fn config_flake_file(c: AppConfig) -> str {
+    std.path.join(c.flake_path, "flake.nix")
+}
+
+pub fn config_manifest_file(c: AppConfig) -> str {
+    std.path.join(c.flake_path, "apps.json")
+}
+
+pub fn config_lock_file(c: AppConfig) -> str {
+    std.path.join(c.flake_path, "flake.lock")
+}
+
+pub fn encode_config_json(c: AppConfig) -> str {
+    let unfree = if c.allow_unfree { "true" } else { "false" }
+    let raw = "{\"allowUnfree\":$unfree,\"darwinRebuildBin\":${std.json.encode(c.darwin_rebuild_bin)},\"flakePath\":${std.json.encode(c.flake_path)},\"hostName\":${std.json.encode(c.host_name)},\"nixBin\":${std.json.encode(c.nix_bin)},\"updateCheckIntervalSeconds\":${c.update_check_interval_seconds}}"
+    std.json.format_pretty(raw) ?? raw
+}
+
+fn env_first(keys: [str]) -> str needs { std.sys.Env } {
+    for k in keys {
+        if std.sys.Env.var(k) is .Some(v) {
+            let t = v.trim()
+            if !t.is_empty() { return t }
+        }
+    }
+    ""
+}
+
+pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cfg = AppConfig {
+        flake_path: default_store_path()
+        host_name: default_host_name()
+    }
+
+    // Load saved settings.json if present
+    let settings_path = settings_file_path()
+    let saved_text = try { std.sys.Fs.read_text(settings_path)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if !saved_text.is_empty() {
+        let parsed = std.json.Value.parse(saved_text) ?? std.json.Value.Null
+        if parsed is .Object { .. } {
+            let fp = jstr(parsed, "flakePath")
+            if !fp.is_empty() { cfg.flake_path = expand_tilde(fp) }
+            let hn = jstr(parsed, "hostName")
+            if !hn.is_empty() { cfg.host_name = hn }
+            let nb = jstr(parsed, "nixBin")
+            if !nb.is_empty() { cfg.nix_bin = nb }
+            let dr = jstr(parsed, "darwinRebuildBin")
+            if !dr.is_empty() { cfg.darwin_rebuild_bin = dr }
+            cfg.allow_unfree = jbool(parsed, "allowUnfree", true)
+            let interval = ju64(parsed, "updateCheckIntervalSeconds", 86400u64)
+            cfg.update_check_interval_seconds = if interval > 0 { interval } else { 86400u64 }
+        }
+    }
+
+    // Environment overrides take precedence over saved settings.json
+    let env_flake = env_first(["NIX_APP_STORE_FLAKE_PATH", "NIX_STORE_FLAKE_PATH", "NIX_UPDATER_FLAKE_PATH"])
+    if !env_flake.is_empty() { cfg.flake_path = expand_tilde(env_flake) }
+
+    let env_host = env_first(["NIX_APP_STORE_HOST", "NIX_STORE_HOST", "NIX_UPDATER_HOST"])
+    if !env_host.is_empty() { cfg.host_name = env_host }
+
+    let env_nix = env_first(["NIX_APP_STORE_NIX_BIN", "NIX_STORE_NIX_BIN"])
+    if !env_nix.is_empty() { cfg.nix_bin = env_nix }
+
+    let env_darwin = env_first(["NIX_APP_STORE_DARWIN_REBUILD_BIN", "NIX_STORE_DARWIN_REBUILD_BIN"])
+    if !env_darwin.is_empty() { cfg.darwin_rebuild_bin = env_darwin }
+
+    cfg
+}
+
+pub fn save_config(c: AppConfig) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = default_store_path()
+    std.sys.Fs.make_dir_all(dir)?
+    let text = encode_config_json(c)
+    let bytes = std.bytes.of_str(text)
+    std.sys.Fs.write_atomic(settings_file_path(), bytes.view_of())?
+}

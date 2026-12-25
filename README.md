@@ -20,6 +20,34 @@ For default flake installs, the store prefers `packages.<system>.default-bin` wh
 
 Publishers can expose a `default-bin` derivation using `stdenvNoCC`, a fixed-hash release download and an intact signed bundle under `$out/Applications`. Keep release URLs and hashes pinned per architecture. See [MacClean's package](https://github.com/osbyrne/macclean/blob/trunk/packaging/macos/prebuilt.nix).
 
+## Externally Managed Nix Installations
+
+Nix App Store can track Nix installations that live outside its managed flake, without moving them into `apps.json`.
+
+Use **Setup & System → Add External Source** to register one of two source types:
+
+- **Flake Output**: track a `packages.<system>.<name>` output in a local flake. The app evaluates the flake and optionally reads the active version from a profile/out-link.
+- **Nix Build Profile**: track a standalone `default.nix` (or a directory containing one), such as a `pkgs.buildEnv` linked into `~/.local/share`.
+
+For example, a profile built by `nix-build ./default.nix -o ~/.local/share/water-tools` can be tracked with:
+
+| Field | Value |
+|---|---|
+| Source Path | `/Users/you/code/dotfiles/nix/hosts/water/mac/default.nix` |
+| Package Attr | `paths` (for a `buildEnv`) |
+| Active Profile | `~/.local/share/water-tools` |
+| Update Command | optional; leave empty to rebuild and replace the profile |
+
+The active version is read from the profile's top-level Nix store references, while the available version is evaluated from the source. That means an old profile built from an older lockfile correctly shows an update even when the lockfile is already current. External updates appear in the Updates tab, notifications, and update badges.
+
+Sources are stored separately from `apps.json`:
+
+```text
+~/.config/nix-app-store/external-sources.json
+```
+
+Removing a source only stops tracking it; it does not modify the external installation.
+
 ## `nix-app-store://` Protocol Specification
 
 Embed a "Download with Nix App Store" link on any app's landing page:
@@ -50,12 +78,15 @@ Every install link is strictly validated and always displays a confirmation dial
 
 ## Building & Testing
 
-```bash
-# Run unit tests
-swift test
+Requires an Apple Silicon Mac (`aarch64-darwin`) running macOS 15 or later.
 
-# Build with SwiftPM
-swift build
+```bash
+# Type-check and run Blood unit + UI tests
+./scripts/blood.sh check
+./scripts/blood.sh test
+
+# Build and run the native macOS .app bundle locally
+./scripts/blood.sh run
 
 # Build the signed macOS .app bundle with Nix
 nix build
@@ -96,7 +127,7 @@ You can test the `nix-app-store://` protocol directly from Terminal:
 
 ### Release signing
 
-The release workflow signs the final universal DMG and ZIP using the repository’s `MAC_APP_UPDATE_KEY` secret and publishes the detached `.sig` files. The updater trusts the Ed25519 public key copied from `update-ed25519.pub` into the installed app. Builds predating that key need a one-time manual upgrade.
+The release workflow signs the final Apple Silicon (`macos-arm64`) DMG and ZIP using the repository’s `MAC_APP_UPDATE_KEY` secret and publishes the detached `.sig` files. The updater trusts the Ed25519 public key copied from `update-ed25519.pub` into the installed app. Builds predating that key need a one-time manual upgrade.
 
 For notarized builds, configure `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD`. With all five absent, CI uses ad hoc macOS code signing. Partial configuration fails the build. Apple’s first-launch policy applies independently of Ed25519 verification.
 
@@ -106,6 +137,4 @@ For local packaging, run `APPLE_SIGNING_IDENTITY=- ./scripts/package-app.sh` for
 
 Open Updates to check the store separately from packages. A standalone app checks the latest stable GitHub release. **Update and restart** verifies the SHA-256 digest and Ed25519 signature before mounting the disk image, then checks app identity, version and macOS code integrity before replacing the bundle. The enclosing folder must be writable. A Nix-managed app offers **Update via Nix** for its matching active flake input. Reopen it from Nix Apps after the switch. Other Nix profiles remain under their own package manager.
 
-Swift Package Manager and Nix pin the same [mac-app-updater](https://github.com/osbyrne/mac-app-updater) revision. Keep the revision in `Package.swift` aligned with `flake.lock` and refresh `Package.resolved` with `swift package resolve`. The app imports the Swift module and calls Rust in process. Release packaging uses rustup to build both architectures. Bare Swift builds need the Rust library inside the app bundle to check for updates.
-
-For a local bundle, run `.build/checkouts/mac-app-updater/build-library.sh "path/to/Nix App Store.app/Contents/Frameworks/libmac_app_updater.dylib"` after building the Swift product. Copy `update-ed25519.pub` into `Contents/Resources` and sign the library before signing the bundle.
+`flake.lock` pins the [mac-app-updater](https://github.com/osbyrne/mac-app-updater) revision used by both `nix build` and `scripts/blood.sh` / `scripts/package-app.sh`. The app loads the bundled `libmac_app_updater.dylib` from `Contents/Frameworks/` via its macOS FFI bridge.

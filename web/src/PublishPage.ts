@@ -290,7 +290,7 @@ export function renderPublishPage<M>(
         h.p
           .class(sx(styles.docParagraph))
           .children(
-            "Nix App Store registers the custom URL scheme nix-app-store:// in its macOS Info.plist and parses links strictly in URLSchemeHandler.swift before presenting any UI.",
+            "Nix App Store registers the custom URL scheme nix-app-store:// in its macOS Info.plist and parses links strictly in blood/url_scheme.blood before presenting any UI.",
           ),
         h.h3.class(sx(styles.docH3)).children("Supported Install URL Forms"),
         h.div.class(sx(styles.docGrid)).children(

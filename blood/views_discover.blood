@@ -1,0 +1,179 @@
+namespace nix_app_store
+
+fn render_catalog_card(mut v: ui.View<Msg>, p: Palette, s: AppState, app: CatalogApp, key: str, card_w: f32) {
+    let installed = is_app_installed(s, app.attr)
+    let bpath = bundle_path_for(s, app.attr, app.name)
+    let busy = phase_is_busy(s.phase)
+
+    v.col(key, ui.Box { w: .Fill, style: p.card_style, gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 12.0, align: .Start }) { mut v =>
+            render_app_icon(mut v, p, "icon", bpath, app.symbol_name, 42.0, false)
+            v.col("info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.row("title_row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.text("name", app.name, p.card_title)
+                    if !app.version.is_empty() {
+                        v.text("ver", app.version, p.mono)
+                    }
+                }
+                wrapped_text(mut v, "summary", app.summary, std.num.max(140.0, card_w - 86.0), 12.0, p.caption)
+            }
+        }
+        v.row("bottom", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("attr", app.attr, p.mono_chip)
+            v.space()
+            if installed {
+                if !bpath.is_empty() {
+                    v.button_box("open", "Open", .Hug, .Fixed(26.0), p.btn_small, .OpenApp { bundle_path: bpath })
+                } else {
+                    v.text("inst", "✓ Installed", p.green_text)
+                }
+            } else if !busy {
+                v.button_box("get", "Get", .Hug, .Fixed(26.0), p.btn_small_primary, .PromptInstallCatalog { attr: app.attr.clone() })
+            } else {
+                v.text("busy", "Busy…", p.caption)
+            }
+        }
+    }
+}
+
+fn render_app_grid(mut v: ui.View<Msg>, p: Palette, s: AppState, key: str, apps: Vec<CatalogApp>) {
+    let cols = if p.content_width >= 940.0 { 3u64 } else if p.content_width >= 560.0 { 2u64 } else { 1u64 }
+    let card_w = (p.content_width - (cols.to_f32() - 1.0) * 12.0) / cols.to_f32()
+    v.col(key, ui.Box { gap: 12.0 }) { mut v =>
+        let row_idx = 0u64
+        let i = 0u64
+        while i < apps.len() {
+            v.row("r$row_idx", ui.Box { gap: 12.0, align: .Start }) { mut v =>
+                for c in 0..cols {
+                    let idx = i + c
+                    if idx < apps.len() {
+                        render_catalog_card(mut v, p, s, apps[idx], "card_${apps[idx].attr}_$idx", card_w)
+                    } else {
+                        v.spacer("pad_$c", .Fill, .Fixed(1.0))
+                    }
+                }
+            }
+            i += cols
+            row_idx += 1
+        }
+    }
+}
+
+pub fn draw_discover(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    let busy = phase_is_busy(s.phase)
+    let curated = filtered_curated(s.selected_category, s.search_query)
+
+    v.col("discover", ui.Box { gap: 16.0 }) { mut v =>
+        // Header
+        v.row("header", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.col("titles", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text("title", "Discover", p.title)
+                v.text("sub", "Declarative macOS apps powered by Determinate Nix and nix-darwin.", p.muted_body)
+            }
+            if !busy {
+                v.button_box("custom_flake", "+ Install from Flake", .Hug, .Fixed(32.0), p.btn, .OpenCustomFlakeModal)
+            }
+        }
+
+        // Search bar
+        v.row("search_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field(
+                "search_input",
+                "Filter featured apps or click Search nixpkgs...",
+                s.search_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: p.input },
+                |move text| .EditSearch { text },
+            )
+            if !s.search_query.is_empty() {
+                v.button_box("clear_q", "Clear", .Hug, .Fixed(34.0), p.btn, .ClearSearch)
+            }
+            v.button_box(
+                "search_btn",
+                if s.is_searching_nixpkgs { "Searching…" } else { "Search nixpkgs" },
+                .Hug,
+                .Fixed(34.0),
+                p.btn_primary,
+                .SearchNixpkgs,
+            )
+        }
+
+        // Category pills
+        v.row("cats", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            for cat in ALL_CATEGORIES {
+                let selected = s.selected_category == cat
+                let label = category_title(cat)
+                v.button_box(
+                    "cat_$label",
+                    label,
+                    .Hug,
+                    .Fixed(28.0),
+                    if selected { p.pill_selected } else { p.pill },
+                    .SelectCategory { category: cat },
+                )
+            }
+        }
+
+        // Setup reminder banner
+        if !env_is_ready(s.env_status) {
+            v.row("setup_banner", ui.Box { style: p.warn_banner, gap: 12.0, align: .Center }) { mut v =>
+                v.icon(
+                    "warn_ic",
+                    "exclamationmark.triangle.fill",
+                    ui.Size { w: 22.0, h: 22.0 },
+                    ui.IconSpec { kind: .Symbol, pt_size: 18.0, tint: .Color { color: p.orange } },
+                )
+                v.col("warn_txt", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("wt", "Finish setting up Nix App Store", p.card_title)
+                    v.text("ws", "Install Determinate Nix and bootstrap nix-darwin before installing apps.", p.caption)
+                }
+                v.button_box("open_setup", "Open Setup", .Hug, .Fixed(30.0), p.btn_primary, .SelectTab { tab: .Setup })
+            }
+        }
+
+        // Live search feedback
+        if s.is_searching_nixpkgs {
+            v.text("searching", "Searching nixpkgs for \"${s.search_query}\"...", p.muted_body)
+        } else if !s.search_error.is_empty() {
+            v.text("search_err", s.search_error, p.orange_text)
+        }
+
+        // Live search results
+        if !s.live_search_results.is_empty() {
+            v.col("live_sec", ui.Box { gap: 10.0 }) { mut v =>
+                v.row("live_hdr", ui.Box { align: .Center }) { mut v =>
+                    v.text("lh", "nixpkgs Search Results (${s.live_search_results.len()})", p.section_heading)
+                    v.space()
+                    v.button_box("clear_live", "Clear Results", .Hug, .Fixed(26.0), p.btn_small, .ClearSearch)
+                }
+                render_app_grid(mut v, p, s, "live_grid", s.live_search_results)
+            }
+        }
+
+        // Curated apps section
+        v.col("curated_sec", ui.Box { gap: 10.0 }) { mut v =>
+            v.row("cur_hdr", ui.Box { align: .Center }) { mut v =>
+                let title = if s.selected_category == .All { "Featured Mac Apps" } else { category_title(s.selected_category) }
+                v.text("ch", title, p.section_heading)
+                v.space()
+                v.text("cc", "${curated.len()} apps", p.caption)
+            }
+            if curated.is_empty() {
+                v.col("empty_cur", ui.Box { style: p.card_style, gap: 10.0, align: .Center }) { mut v =>
+                    v.text("ec_msg", "No curated apps matched \"${s.search_query}\".", p.muted_body)
+                    if !s.search_query.trim().is_empty() {
+                        v.button_box(
+                            "search_all",
+                            "Search all of nixpkgs for \"${s.search_query}\"",
+                            .Hug,
+                            .Fixed(32.0),
+                            p.btn_primary,
+                            .SearchNixpkgs,
+                        )
+                    }
+                }
+            } else {
+                render_app_grid(mut v, p, s, "curated_grid", curated)
+            }
+        }
+    }
+}

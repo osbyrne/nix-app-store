@@ -1,0 +1,144 @@
+namespace nix_app_store
+
+fn draw_sidebar(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    let upd_count = updates_count(s)
+    let ready = env_is_ready(s.env_status)
+
+    v.col("sidebar", ui.Box { w: .Fixed(220.0), h: .Fill, style: p.sidebar_style, pad: ui.Insets.xy(14.0, 22.0), gap: 6.0 }) { mut v =>
+        v.row("brand", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
+            render_app_icon(mut v, p, "logo", "", "shippingbox.fill", 28.0, false)
+            v.col("bt", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("n", "Nix App Store", p.card_title)
+                v.text("v", "v$APP_VERSION", p.caption)
+            }
+        }
+
+        h_divider(mut v, p, "sb_div")
+        v.spacer("sb_sp1", .Fixed(1.0), .Fixed(4.0))
+
+        for tab in ALL_TABS {
+            let active = s.selected_tab == tab
+            let title = tab_title(tab)
+            let label = if tab == .Updates && upd_count > 0 {
+                "$title ($upd_count)"
+            } else if tab == .Setup && !ready {
+                "$title !"
+            } else {
+                title.clone()
+            }
+            v.button_box(
+                "nav_$title",
+                label,
+                .Fill,
+                .Fixed(34.0),
+                if active { p.nav_selected } else { p.nav_btn },
+                .SelectTab { tab },
+            )
+        }
+
+        v.space()
+        h_divider(mut v, p, "sb_div2")
+        v.button_box(
+            "theme_btn",
+            if s.dark { "Switch to Light Mode" } else { "Switch to Dark Mode" },
+            .Fill,
+            .Fixed(30.0),
+            p.btn_small,
+            .ToggleTheme,
+        )
+    }
+}
+
+fn draw_phase_indicator(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    match s.phase {
+        .Idle => {
+            let ready = env_is_ready(s.env_status)
+            v.row("ph_idle", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: if ready { p.dot_green } else { p.dot_orange } })
+                let label = if ready {
+                    "Ready (${s.config.flake_path}#${s.config.host_name})"
+                } else {
+                    "Setup required"
+                }
+                v.text("lbl", label, p.caption)
+            }
+        }
+        .Checking => {
+            v.row("ph_chk", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: p.dot_accent })
+                v.text("lbl", "Checking for updates...", p.caption)
+            }
+        }
+        .Installing { name } => {
+            v.row("ph_inst", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: p.dot_accent })
+                v.text("lbl", "Installing $name...", p.caption)
+            }
+        }
+        .Removing { name } => {
+            v.row("ph_rm", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: p.dot_accent })
+                v.text("lbl", "Removing $name...", p.caption)
+            }
+        }
+        .Updating { target } => {
+            v.row("ph_upd", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: p.dot_accent })
+                v.text("lbl", "Updating $target...", p.caption)
+            }
+        }
+        .Bootstrapping { tool } => {
+            v.row("ph_boot", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: p.dot_accent })
+                v.text("lbl", "Setting up $tool...", p.caption)
+            }
+        }
+        .Succeeded { message } => {
+            v.text("ph_ok", "✓ $message", p.green_text)
+        }
+        .Failed { message } => {
+            v.text("ph_err", "⚠ $message", p.red_text)
+        }
+    }
+}
+
+fn draw_activity_footer(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    v.col("footer", ui.Box { w: .Fill, style: p.footer_style }) { mut v =>
+        h_divider(mut v, p, "ft_div")
+        v.row("ft_bar", ui.Box { pad: ui.Insets.xy(14.0, 8.0), gap: 10.0, align: .Center }) { mut v =>
+            v.button_box("sb_toggle", if s.sidebar_open { "‹" } else { "›" }, .Hug, .Fixed(24.0), p.btn_small, .ToggleSidebar)
+            draw_phase_indicator(mut v, p, s)
+            v.space()
+        }
+    }
+}
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let p = make_palette(mut v, s)
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: p.root_style }) { mut v =>
+        // Global keyboard shortcuts
+        v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .CheckUpdates)
+        v.key(.Char { ch: 'i' }, ui.Mods { cmd: true, shift: true }, .OpenCustomFlakeModal)
+        v.key(.Char { ch: 'b' }, ui.Mods { ctrl: true }, .ToggleSidebar)
+
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.sidebar_open {
+                    draw_sidebar(mut v, p, s)
+                }
+                v.scroll("detail_${tab_title(s.selected_tab)}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
+                    match s.selected_tab {
+                        .Discover => draw_discover(mut v, p, s)
+                        .Installed => draw_installed(mut v, p, s)
+                        .Updates => draw_updates(mut v, p, s)
+                        .Setup => draw_setup(mut v, p, s)
+                    }
+                }
+            }
+            draw_activity_footer(mut v, p, s)
+        }
+
+        draw_modal_overlay(mut v, p, s)
+    }
+}

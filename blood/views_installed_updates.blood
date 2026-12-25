@@ -1,0 +1,498 @@
+namespace nix_app_store
+
+fn find_matching_update_for_entry(s: AppState, entry_id: str) -> Option<AppUpdateItem> {
+    if s.check_result is .Some(res) {
+        for it in res.items {
+            if it.manifest_entry_id == entry_id {
+                return .Some(it.clone())
+            }
+        }
+    }
+    .None
+}
+
+fn find_external_check_result(s: AppState, source_id: str) -> Option<ExternalSourceCheckResult> {
+    if s.check_result is .Some(res) {
+        for ext in res.external_sources {
+            if ext.source_id == source_id {
+                return .Some(ext.clone())
+            }
+        }
+    }
+    .None
+}
+
+fn draw_manifest_row(mut v: ui.View<Msg>, p: Palette, s: AppState, entry: StoreAppEntry, key: str) {
+    let busy = phase_is_busy(s.phase)
+    let lookup_attr = if entry.kind == .Nixpkgs {
+        if entry.attr.is_empty() { entry.name.clone() } else { entry.attr.clone() }
+    } else {
+        entry_effective_package_key(entry)
+    }
+    let bpath = bundle_path_for(s, lookup_attr, entry.name)
+    let matched = find_matching_update_for_entry(s, entry.id)
+
+    v.row(key, ui.Box { style: p.card_style, gap: 12.0, align: .Center }) { mut v =>
+        render_app_icon(
+            mut v,
+            p,
+            "ic",
+            bpath,
+            if entry.kind == .Flake { "link.circle.fill" } else { "app.fill" },
+            36.0,
+            entry.kind == .Flake,
+        )
+        v.col("meta", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.row("t", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("name", entry.name, p.card_title)
+                v.text(
+                    "badge",
+                    if entry.kind == .Flake { "Flake" } else { "nixpkgs" },
+                    if entry.kind == .Flake { p.badge_purple } else { p.badge_accent },
+                )
+            }
+            v.row("s", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("sum", entry_source_summary(entry), p.mono)
+                if matched is .Some(it) && !it.current_version.is_empty() {
+                    v.text("ver", "v${it.current_version}", p.mono)
+                }
+            }
+        }
+
+        if matched is .Some(it) && item_has_update(it) && !busy {
+            let target_input = if entry.kind == .Flake && !entry.input_name.is_empty() {
+                entry.input_name.clone()
+            } else {
+                "nixpkgs"
+            }
+            v.button_box(
+                "upd",
+                "Update",
+                .Hug,
+                .Fixed(28.0),
+                p.btn_small_primary,
+                .UpdateSingleInput { input_name: target_input, display_name: entry.name.clone(), is_store: false },
+            )
+        } else if entry.kind == .Flake && !entry.input_name.is_empty() && !busy {
+            v.button_box(
+                "upd_flk",
+                "Update",
+                .Hug,
+                .Fixed(28.0),
+                p.btn_small,
+                .UpdateSingleInput { input_name: entry.input_name.clone(), display_name: entry.name.clone(), is_store: false },
+            )
+        }
+
+        if !bpath.is_empty() {
+            v.button_box("open", "Open", .Hug, .Fixed(28.0), p.btn_small, .OpenApp { bundle_path: bpath })
+        }
+
+        if !busy {
+            v.button_box("rm", "Remove", .Hug, .Fixed(28.0), p.btn_small_danger, .PromptRemoveApp { id: entry.id.clone() })
+        }
+    }
+}
+
+fn draw_installed_managed(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    let q = ascii_lower(s.installed_filter_text.trim())
+    let filtered_apps: Vec<StoreAppEntry> = []
+    for entry in s.manifest.apps {
+        if q.is_empty()
+            || ascii_lower(entry.name).contains(q)
+            || ascii_lower(entry_source_summary(entry)).contains(q)
+        {
+            filtered_apps.push(entry.clone())
+        }
+    }
+
+    let matching_exts: Vec<ExternalPackageSource> = []
+    for src in s.external_sources {
+        let ext_res = find_external_check_result(s, src.id)
+        let include = if q.is_empty() {
+            match ext_res {
+                .Some(r) => {
+                    let any_inst = false
+                    for pkg in r.packages {
+                        if pkg.is_installed { any_inst = true; break }
+                    }
+                    any_inst || r.packages.is_empty()
+                }
+                .None => true
+            }
+        } else {
+            let hit = ascii_lower(src.name).contains(q) || ascii_lower(external_source_summary(src)).contains(q)
+            if hit {
+                true
+            } else if ext_res is .Some(r) {
+                let pkg_hit = false
+                for pkg in r.packages {
+                    if pkg.is_installed && ascii_lower(pkg.pname).contains(q) {
+                        pkg_hit = true
+                        break
+                    }
+                }
+                pkg_hit
+            } else {
+                false
+            }
+        }
+        if include {
+            matching_exts.push(src.clone())
+        }
+    }
+
+    if filtered_apps.is_empty() && matching_exts.is_empty() {
+        v.col("empty_inst", ui.Box { style: p.card_style, gap: 10.0, align: .Center }) { mut v =>
+            v.icon("box_ic", "shippingbox", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec { kind: .Symbol, pt_size: 28.0, tint: .Color { color: p.muted } })
+            let msg = if s.manifest.apps.is_empty() { "No apps installed via Nix App Store yet" } else { "No matching apps" }
+            v.text("et", msg, p.section_heading)
+            wrapped_text(
+                mut v,
+                "es",
+                "Browse Discover or click a nix-app-store:// link on an app's landing page to install apps declaratively.",
+                420.0,
+                13.0,
+                p.muted_body,
+            )
+            if s.manifest.apps.is_empty() {
+                v.button_box("go_disc", "Browse Discover", .Hug, .Fixed(32.0), p.btn_primary, .SelectTab { tab: .Discover })
+            }
+        }
+        return
+    }
+
+    v.col("managed_list", ui.Box { gap: 14.0 }) { mut v =>
+        if !filtered_apps.is_empty() {
+            v.col("store_sec", ui.Box { gap: 8.0 }) { mut v =>
+                v.text("sh", "Nix App Store (${filtered_apps.len()})", p.section_heading)
+                for i in 0..filtered_apps.len() {
+                    draw_manifest_row(mut v, p, s, filtered_apps[i], "m_${filtered_apps[i].id}_$i")
+                }
+            }
+        }
+        for i in 0..matching_exts.len() {
+            let src = matching_exts[i]
+            let ext_res = find_external_check_result(s, src.id)
+            v.col("ext_sec_${src.id}_$i", ui.Box { gap: 8.0 }) { mut v =>
+                v.text("eh", "${src.name} (External)", p.section_heading)
+                match ext_res {
+                    .Some(r) => {
+                        if !r.error_message.is_empty() {
+                            v.text("err", r.error_message, p.red_text)
+                        } else if r.packages.is_empty() {
+                            v.text("none", "No packages found in this external source.", p.caption)
+                        } else {
+                            for j in 0..r.packages.len() {
+                                let pkg = r.packages[j]
+                                if !pkg.is_installed { continue }
+                                if !q.is_empty() && !ascii_lower(pkg.pname).contains(q) && !ascii_lower(src.name).contains(q) { continue }
+                                v.row("ep_${pkg.pname}_$j", ui.Box { style: p.card_style, gap: 12.0, align: .Center }) { mut v =>
+                                    render_app_icon(mut v, p, "ic", "", "terminal", 32.0, true)
+                                    v.col("pm", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                        v.text("pn", pkg.pname, p.card_title)
+                                        v.text("pv", pkg.current_version, p.mono)
+                                    }
+                                    if external_pkg_has_update(pkg) {
+                                        v.text("pu", "${pkg.current_version} -> ${pkg.available_version}", p.mono_accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .None => {
+                        v.text("hint", "Run Check Now in Updates to scan this external source.", p.caption)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_evaluated_packages(mut v: ui.View<Msg>, p: Palette, s: AppState, gui_only: bool) {
+    let busy = phase_is_busy(s.phase)
+    let .Some(res) = s.check_result else {
+        v.col("no_scan", ui.Box { style: p.card_style, gap: 10.0, align: .Center }) { mut v =>
+            v.text("t", "No flake package scan cached yet.", p.section_heading)
+            v.text("s", "Run Check Now to evaluate all packages in ${s.config.flake_path}#${s.config.host_name}.", p.muted_body)
+            if !busy {
+                v.button_box("scan", "Scan Flake Packages", .Hug, .Fixed(32.0), p.btn_primary, .CheckUpdates)
+            }
+        }
+        return
+    }
+
+    let q = ascii_lower(s.installed_filter_text.trim())
+    let filtered: Vec<AppUpdateItem> = []
+    for it in res.items {
+        if gui_only && !it.is_gui_app { continue }
+        if !q.is_empty() && !ascii_lower(it.pname).contains(q) { continue }
+        filtered.push(it.clone())
+    }
+
+    if filtered.is_empty() {
+        v.col("empty_eval", ui.Box { style: p.card_style, align: .Center }) { mut v =>
+            let msg = if gui_only { "No GUI .app bundles detected in flake." } else { "No packages matched." }
+            v.text("em", msg, p.muted_body)
+        }
+        return
+    }
+
+    v.col("eval_list", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..filtered.len() {
+            let it = filtered[i]
+            v.row("ev_${it.source}_${it.pname}_$i", ui.Box { style: p.card_style, gap: 12.0, align: .Center }) { mut v =>
+                render_app_icon(mut v, p, "ic", it.app_bundle_path, if it.is_gui_app { "app.fill" } else { "terminal" }, 32.0, false)
+                v.col("m", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.row("t", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        v.text("n", it.pname, p.card_title)
+                        if it.is_gui_app {
+                            v.text("app", "App", p.badge_accent)
+                        }
+                    }
+                    let src_label = if it.source == "system" { "environment.systemPackages" } else { "home.packages" }
+                    v.text("src", src_label, p.caption)
+                }
+                if item_has_update(it) {
+                    v.text("ver", "${it.current_version} -> ${it.available_version}", p.mono_accent)
+                } else {
+                    let cur = if it.current_version.is_empty() { "installed" } else { it.current_version }
+                    v.text("ver", cur, p.mono)
+                }
+                if !it.app_bundle_path.is_empty() {
+                    v.button_box("open", "Open", .Hug, .Fixed(26.0), p.btn_small, .OpenApp { bundle_path: it.app_bundle_path.clone() })
+                }
+                if !it.manifest_entry_id.is_empty() && !busy {
+                    v.button_box("rm", "Remove", .Hug, .Fixed(26.0), p.btn_small_danger, .PromptRemoveApp { id: it.manifest_entry_id.clone() })
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_installed(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    let busy = phase_is_busy(s.phase)
+    v.col("installed", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("hdr", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.col("t", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text("title", "Installed", p.title)
+                v.text("sub", "Manage, launch, update, or remove apps in your nix-darwin system.", p.muted_body)
+            }
+            if !busy {
+                v.button_box("ref", "Refresh", .Hug, .Fixed(32.0), p.btn, .RefreshLocal)
+            }
+        }
+
+        v.row("controls", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            for mode in ALL_INSTALLED_FILTERS {
+                let label = installed_filter_title(mode)
+                let sel = s.installed_filter == mode
+                v.button_box(
+                    "flt_$label",
+                    label,
+                    .Hug,
+                    .Fixed(28.0),
+                    if sel { p.pill_selected } else { p.pill },
+                    .SelectInstalledFilter { mode },
+                )
+            }
+            v.space()
+            v.field(
+                "inst_filter",
+                "Filter installed...",
+                s.installed_filter_text,
+                ui.FieldSpec { w: .Fixed(210.0), h: .Fixed(32.0), style: p.input },
+                |move text| .EditInstalledFilterText { text },
+            )
+        }
+
+        h_divider(mut v, p, "inst_div")
+
+        match s.installed_filter {
+            .StoreManaged => draw_installed_managed(mut v, p, s)
+            .AllPackages => draw_evaluated_packages(mut v, p, s, false)
+            .GuiOnly => draw_evaluated_packages(mut v, p, s, true)
+        }
+    }
+}
+
+pub fn draw_updates(mut v: ui.View<Msg>, p: Palette, s: AppState) {
+    let busy = phase_is_busy(s.phase)
+    let last_checked = match s.check_result {
+        .Some(res) => if res.checked_at.is_empty() { "Checked recently" } else { "Last checked ${res.checked_at}" }
+        .None => "Not checked yet"
+    }
+    let can_update_all = match s.check_result {
+        .Some(res) => check_has_any_update(res)
+        .None => true
+    }
+
+    v.col("updates", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("hdr", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("t", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text("title", "Updates", p.title)
+                v.text("sub", last_checked, p.muted_body)
+            }
+            if !busy {
+                v.button_box("check", "Check Now", .Hug, .Fixed(32.0), p.btn, .CheckUpdates)
+                if can_update_all {
+                    v.button_box("upd_all", "Update All", .Hug, .Fixed(32.0), p.btn_primary, .UpdateAll)
+                }
+            }
+        }
+
+        h_divider(mut v, p, "upd_div1")
+
+        // Nix App Store self-update row
+        v.row("self_upd", ui.Box { style: p.card_style, gap: 12.0, align: .Center }) { mut v =>
+            render_app_icon(mut v, p, "self_ic", "", "shippingbox.fill", 36.0, false)
+            v.col("sm", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.text("st", "Nix App Store", p.card_title)
+                v.text("sd", s.store_update.message, p.caption)
+            }
+            if s.store_update.checking {
+                v.text("chk_prog", "Checking…", p.caption)
+            } else if !busy {
+                match s.store_update.action {
+                    .UpdateInput { .. } => {
+                        v.button_box("upd_self", "Update via Nix", .Hug, .Fixed(28.0), p.btn_small_primary, .ApplyStoreSelfUpdate)
+                    }
+                    .Restart { .. } => {
+                        v.button_box("upd_self", "Update and restart", .Hug, .Fixed(28.0), p.btn_small_primary, .ApplyStoreSelfUpdate)
+                    }
+                    .None => {
+                        v.button_box("chk_self", "Check app", .Hug, .Fixed(28.0), p.btn_small, .CheckStoreSelfUpdate)
+                    }
+                }
+            }
+        }
+
+        match s.check_result {
+            .Some(res) => {
+                let flake_updates = check_updates_available(res)
+                let ext_upd_count = check_external_updates_count(res)
+                if !flake_updates.is_empty() || ext_upd_count > 0 {
+                    if !flake_updates.is_empty() {
+                        v.col("flk_upds", ui.Box { gap: 8.0 }) { mut v =>
+                            v.text("fh", "Nix App Store Flake (${flake_updates.len()})", p.section_heading)
+                            for i in 0..flake_updates.len() {
+                                let it = flake_updates[i]
+                                v.row("fu_${it.source}_${it.pname}_$i", ui.Box { style: p.card_style, gap: 12.0, align: .Center }) { mut v =>
+                                    render_app_icon(mut v, p, "ic", it.app_bundle_path, if it.is_gui_app { "app.badge" } else { "shippingbox.fill" }, 34.0, false)
+                                    v.col("m", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                                        v.row("t", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                            v.text("n", it.pname, p.card_title)
+                                            if it.is_gui_app { v.text("app", "App", p.badge_accent) }
+                                        }
+                                        v.text("v", "${it.current_version} -> ${it.available_version}", p.mono_accent)
+                                    }
+                                    if !busy {
+                                        if !it.flake_input_name.is_empty() && it.flake_input_name != "nixpkgs" {
+                                            v.button_box(
+                                                "u",
+                                                "Update",
+                                                .Hug,
+                                                .Fixed(28.0),
+                                                p.btn_small,
+                                                .UpdateSingleInput { input_name: it.flake_input_name.clone(), display_name: it.pname.clone(), is_store: false },
+                                            )
+                                        } else {
+                                            v.button_box(
+                                                "u_np",
+                                                "Update nixpkgs",
+                                                .Hug,
+                                                .Fixed(28.0),
+                                                p.btn_small,
+                                                .UpdateSingleInput { input_name: "nixpkgs", display_name: "nixpkgs apps", is_store: false },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    for i in 0..res.external_sources.len() {
+                        let ext = res.external_sources[i]
+                        let upds = external_check_updates(ext)
+                        if !upds.is_empty() {
+                            v.col("eu_sec_${ext.source_id}_$i", ui.Box { gap: 8.0 }) { mut v =>
+                                v.text("eh", "${ext.source_name} (External)", p.section_heading)
+                                for j in 0..upds.len() {
+                                    let pkg = upds[j]
+                                    v.row("eup_${pkg.pname}_$j", ui.Box { style: p.card_style, gap: 12.0, align: .Center }) { mut v =>
+                                        render_app_icon(mut v, p, "ic", "", "shippingbox.fill", 34.0, true)
+                                        v.col("m", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                                            v.text("n", pkg.pname, p.card_title)
+                                            v.text("v", "${pkg.current_version} -> ${pkg.available_version}", p.mono_accent)
+                                        }
+                                        if !busy {
+                                            v.button_box(
+                                                "upd",
+                                                "Update",
+                                                .Hug,
+                                                .Fixed(28.0),
+                                                p.btn_small,
+                                                .UpdateExternal { source_id: ext.source_id.clone(), name: ext.source_name.clone() },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else if !ext.error_message.is_empty() {
+                            v.col("ee_sec_${ext.source_id}_$i", ui.Box { style: p.card_style, gap: 4.0 }) { mut v =>
+                                v.text("eh", "${ext.source_name} (External)", p.card_title)
+                                v.text("err", ext.error_message, p.red_text)
+                            }
+                        }
+                    }
+                } else if res.flake_lock_changed {
+                    v.col("lock_chg", ui.Box { style: p.card_style, gap: 10.0, align: .Center }) { mut v =>
+                        v.icon("ic", "arrow.triangle.2.circlepath.circle.fill", ui.Size { w: 38.0, h: 38.0 }, ui.IconSpec { kind: .Symbol, pt_size: 32.0, tint: .Color { color: p.accent } })
+                        v.text("t", "Flake inputs have newer revisions", p.section_heading)
+                        wrapped_text(
+                            mut v,
+                            "d",
+                            "Core flake inputs (such as nix-darwin or nixpkgs) have newer commits even though top-level app version numbers did not change.",
+                            440.0,
+                            13.0,
+                            p.muted_body,
+                        )
+                        if !busy {
+                            v.button_box("ua", "Update All", .Hug, .Fixed(32.0), p.btn_primary, .UpdateAll)
+                        }
+                    }
+                } else {
+                    let ext_pkg_count = 0u64
+                    for ext in res.external_sources { ext_pkg_count += ext.packages.len() }
+                    v.col("up_to_date", ui.Box { style: p.card_style, gap: 10.0, align: .Center }) { mut v =>
+                        v.icon("ic", "checkmark.seal.fill", ui.Size { w: 40.0, h: 40.0 }, ui.IconSpec { kind: .Symbol, pt_size: 34.0, tint: .Color { color: p.green } })
+                        v.text("t", "All apps are up to date", p.section_heading)
+                        v.text(
+                            "d",
+                            "Checked ${res.items.len() + ext_pkg_count} package(s) in ${s.config.flake_path} and ${s.external_sources.len()} external source(s).",
+                            p.muted_body,
+                        )
+                    }
+                }
+            }
+            .None => {
+                v.col("no_check", ui.Box { style: p.card_style, gap: 10.0, align: .Center }) { mut v =>
+                    v.icon("ic", "arrow.down.circle", ui.Size { w: 40.0, h: 40.0 }, ui.IconSpec { kind: .Symbol, pt_size: 34.0, tint: .Color { color: p.muted } })
+                    v.text("t", "Check for Nix Updates", p.section_heading)
+                    wrapped_text(
+                        mut v,
+                        "d",
+                        "Nix App Store evaluates your flake in an isolated temporary copy so your flake.lock is never modified until you choose to update.",
+                        440.0,
+                        13.0,
+                        p.muted_body,
+                    )
+                    if !busy {
+                        v.button_box("cn", "Check Now", .Hug, .Fixed(32.0), p.btn_primary, .CheckUpdates)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,643 @@
+namespace nix_app_store
+
+@derive(Copy, Eq)
+pub enum StoreAppKind {
+    Nixpkgs
+    Flake
+}
+
+pub fn store_app_kind_str(kind: StoreAppKind) -> str {
+    match kind {
+        .Nixpkgs => "nixpkgs"
+        .Flake => "flake"
+    }
+}
+
+pub fn parse_store_app_kind(s: str) -> Option<StoreAppKind> {
+    if s == "nixpkgs" { return .Some(.Nixpkgs) }
+    if s == "flake" { return .Some(.Flake) }
+    .None
+}
+
+@derive(Eq)
+pub struct StoreAppEntry {
+    pub id: str
+    pub name: str
+    pub kind: StoreAppKind
+    pub attr: str = ""
+    pub flake_url: str = ""
+    pub output_attr: str = ""
+    pub input_name: str = ""
+    pub description: str = ""
+    pub installed_at: str = ""
+}
+
+pub fn entry_source_summary(e: StoreAppEntry) -> str {
+    match e.kind {
+        .Nixpkgs => {
+            let a = if e.attr.is_empty() { e.name } else { e.attr }
+            "nixpkgs#$a"
+        }
+        .Flake => {
+            let base = if e.flake_url.is_empty() { "flake" } else { e.flake_url }
+            let out = if e.output_attr.is_empty() { "default" } else { e.output_attr }
+            "$base#$out"
+        }
+    }
+}
+
+pub fn entry_effective_package_key(e: StoreAppEntry) -> str {
+    match e.kind {
+        .Nixpkgs => {
+            if e.attr.is_empty() { return e.name.clone() }
+            let parts = e.attr.split(".")
+            if parts.is_empty() { e.name.clone() } else { parts[parts.len() - 1].clone() }
+        }
+        .Flake => {
+            if !e.output_attr.is_empty() && e.output_attr != "default" {
+                e.output_attr.clone()
+            } else {
+                e.name.clone()
+            }
+        }
+    }
+}
+
+@derive(Eq)
+pub struct StoreManifest {
+    pub version: u64 = 1u64
+    pub apps: Vec<StoreAppEntry> = []
+}
+
+@derive(Copy, Eq)
+pub enum AppCategory {
+    All
+    Productivity
+    Developer
+    Browsers
+    Communication
+    Media
+    Utilities
+}
+
+pub const ALL_CATEGORIES: [AppCategory; 7] = [
+    .All,
+    .Productivity,
+    .Developer,
+    .Browsers,
+    .Communication,
+    .Media,
+    .Utilities,
+]
+
+pub fn category_title(cat: AppCategory) -> str {
+    match cat {
+        .All => "All"
+        .Productivity => "Productivity"
+        .Developer => "Developer Tools"
+        .Browsers => "Browsers"
+        .Communication => "Communication"
+        .Media => "Media & Design"
+        .Utilities => "Utilities"
+    }
+}
+
+pub fn category_symbol(cat: AppCategory) -> str {
+    match cat {
+        .All => "square.grid.2x2"
+        .Productivity => "bolt.fill"
+        .Developer => "chevron.left.forwardslash.chevron.right"
+        .Browsers => "globe"
+        .Communication => "bubble.left.and.bubble.right.fill"
+        .Media => "play.rectangle.fill"
+        .Utilities => "wrench.and.screwdriver.fill"
+    }
+}
+
+@derive(Eq)
+pub struct CatalogApp {
+    pub id: str
+    pub name: str
+    pub attr: str
+    pub summary: str
+    pub category: AppCategory
+    pub symbol_name: str = "shippingbox.fill"
+    pub version: str = ""
+    pub is_from_live_search: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum ExternalSourceKind {
+    Flake
+    NixBuild
+}
+
+pub fn external_kind_str(kind: ExternalSourceKind) -> str {
+    match kind {
+        .Flake => "flake"
+        .NixBuild => "nixBuild"
+    }
+}
+
+pub fn external_kind_display(kind: ExternalSourceKind) -> str {
+    match kind {
+        .Flake => "Flake"
+        .NixBuild => "Nix build"
+    }
+}
+
+pub fn parse_external_kind(s: str) -> Option<ExternalSourceKind> {
+    if s == "flake" { return .Some(.Flake) }
+    if s == "nixBuild" { return .Some(.NixBuild) }
+    .None
+}
+
+@derive(Eq)
+pub struct ExternalPackageSource {
+    pub id: str
+    pub name: str
+    pub kind: ExternalSourceKind
+    pub source_path: str
+    pub output_attr: str = ""
+    pub package_attr: str = ""
+    pub profile_path: str = ""
+    pub update_command: str = ""
+    pub added_at: str = ""
+}
+
+pub fn external_source_summary(src: ExternalPackageSource) -> str {
+    match src.kind {
+        .Flake => {
+            let attr = if src.output_attr.is_empty() { "default" } else { src.output_attr }
+            "${src.source_path}#$attr"
+        }
+        .NixBuild => {
+            if src.package_attr.is_empty() {
+                src.source_path.clone()
+            } else {
+                "${src.source_path} → ${src.package_attr}"
+            }
+        }
+    }
+}
+
+@derive(Eq)
+pub struct ExternalSourceCatalog {
+    pub version: u64 = 1u64
+    pub sources: Vec<ExternalPackageSource> = []
+}
+
+@derive(Eq)
+pub struct ExternalSourcePackage {
+    pub source_id: str
+    pub source_name: str
+    pub pname: str
+    pub current_version: str
+    pub available_version: str
+    pub is_installed: bool
+}
+
+pub fn external_pkg_has_update(pkg: ExternalSourcePackage) -> bool {
+    pkg.is_installed
+        && !pkg.current_version.is_empty()
+        && !pkg.available_version.is_empty()
+        && pkg.current_version != pkg.available_version
+}
+
+@derive(Eq)
+pub struct ExternalSourceCheckResult {
+    pub checked_at: str = ""
+    pub source_id: str
+    pub source_name: str
+    pub packages: Vec<ExternalSourcePackage> = []
+    pub error_message: str = ""
+}
+
+pub fn external_check_updates(res: ExternalSourceCheckResult) -> Vec<ExternalSourcePackage> {
+    let out: Vec<ExternalSourcePackage> = []
+    for pkg in res.packages {
+        if external_pkg_has_update(pkg) {
+            out.push(pkg.clone())
+        }
+    }
+    out
+}
+
+pub fn external_check_has_update(res: ExternalSourceCheckResult) -> bool {
+    for pkg in res.packages {
+        if external_pkg_has_update(pkg) { return true }
+    }
+    false
+}
+
+@derive(Eq)
+pub struct AppUpdateItem {
+    pub pname: str
+    pub current_version: str
+    pub available_version: str
+    pub source: str
+    pub is_gui_app: bool
+    pub app_bundle_path: str = ""
+    pub manifest_entry_id: str = ""
+    pub flake_input_name: str = ""
+}
+
+pub fn item_has_update(item: AppUpdateItem) -> bool {
+    !item.available_version.is_empty() && item.current_version != item.available_version
+}
+
+@derive(Eq)
+pub struct CheckResult {
+    pub checked_at: str = ""
+    pub items: Vec<AppUpdateItem> = []
+    pub flake_lock_changed: bool = false
+    pub external_sources: Vec<ExternalSourceCheckResult> = []
+}
+
+pub fn check_updates_available(res: CheckResult) -> Vec<AppUpdateItem> {
+    let out: Vec<AppUpdateItem> = []
+    for item in res.items {
+        if item_has_update(item) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+pub fn check_external_updates_count(res: CheckResult) -> u64 {
+    let n = 0u64
+    for ext in res.external_sources {
+        for pkg in ext.packages {
+            if external_pkg_has_update(pkg) { n += 1 }
+        }
+    }
+    n
+}
+
+pub fn check_total_update_count(res: CheckResult) -> u64 {
+    let n = 0u64
+    for item in res.items {
+        if item_has_update(item) { n += 1 }
+    }
+    n + check_external_updates_count(res)
+}
+
+pub fn check_has_any_update(res: CheckResult) -> bool {
+    check_total_update_count(res) > 0 || res.flake_lock_changed
+}
+
+@derive(Eq)
+pub struct InstallRequest {
+    pub display_name: str
+    pub kind: StoreAppKind
+    pub nixpkgs_attr: str = ""
+    pub flake_url: str = ""
+    pub output_attr: str = ""
+    pub description: str = ""
+    pub source_url: str = ""
+}
+
+pub fn request_is_third_party_flake(req: InstallRequest) -> bool {
+    req.kind == .Flake
+}
+
+pub fn request_target_summary(req: InstallRequest) -> str {
+    match req.kind {
+        .Nixpkgs => {
+            let a = if req.nixpkgs_attr.is_empty() { req.display_name } else { req.nixpkgs_attr }
+            "nixpkgs#$a"
+        }
+        .Flake => {
+            let out = if req.output_attr.is_empty() { "default" } else { req.output_attr }
+            "${req.flake_url}#$out"
+        }
+    }
+}
+
+@derive(Eq)
+pub enum StoreDeepLink {
+    Install { request: InstallRequest }
+    OpenUpdates
+    OpenInstalled
+    OpenSetup
+    Search { query: str }
+}
+
+@derive(Eq)
+pub struct EnvironmentStatus {
+    pub nix_installed: bool = false
+    pub is_determinate_nix: bool = false
+    pub nix_version: str = ""
+    pub darwin_rebuild_installed: bool = false
+    pub flake_exists: bool = false
+    pub is_managed_store_flake: bool = false
+    pub manifest_exists: bool = false
+    pub launch_agent_installed: bool = false
+    pub architecture: str = "aarch64-darwin"
+    pub username: str = ""
+    pub host_name: str = "mac"
+}
+
+pub fn env_is_ready(s: EnvironmentStatus) -> bool {
+    s.nix_installed && s.darwin_rebuild_installed && s.flake_exists
+}
+
+@derive(Eq)
+pub enum StorePhase {
+    Idle
+    Checking
+    Installing { name: str }
+    Removing { name: str }
+    Updating { target: str }
+    Bootstrapping { tool: str }
+    Succeeded { message: str }
+    Failed { message: str }
+}
+
+pub fn phase_is_busy(p: StorePhase) -> bool {
+    match p {
+        .Checking | .Installing { .. } | .Removing { .. } | .Updating { .. } | .Bootstrapping { .. } => true
+        .Idle | .Succeeded { .. } | .Failed { .. } => false
+    }
+}
+
+// =========================================================================
+// Shared string / ASCII / JSON utility helpers
+// =========================================================================
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else if b < 128u8 {
+            out.push_byte(b)
+        } else {
+            // Preserve UTF-8 multi-byte codepoint intact
+            let start = i
+            if s.is_char_boundary(start) {
+                let end = start + 1
+                while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+                out.push_str_range(s, start, end - start)
+            }
+        }
+    }
+    out.finish()
+}
+
+pub fn cmp_ascii_case_insensitive(a: str, b: str) -> Ordering {
+    std.text.cmp(ascii_lower(a), ascii_lower(b))
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+pub fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+pub fn is_attr_byte(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 46u8 || b == 95u8 || b == 43u8 || b == 45u8
+}
+
+pub fn now_iso8601() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let ts = std.time.Timestamp { ns }
+    std.time.format_civil(std.time.utc(ts), "%Y-%m-%dT%H:%M:%SZ")
+}
+
+pub fn now_hms() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let ts = std.time.Timestamp { ns }
+    std.time.format_civil(std.time.utc(ts), "%H:%M:%S")
+}
+
+// JSON helpers over std.json.Value
+pub fn jget(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? std.json.Value.Null
+}
+
+pub fn jstr(obj: std.json.Value, key: str) -> str {
+    let v = jget(obj, key)
+    match v {
+        .Str { value } => value.clone()
+        _ => ""
+    }
+}
+
+pub fn jbool(obj: std.json.Value, key: str, fallback: bool) -> bool {
+    let v = jget(obj, key)
+    match v {
+        .Bool { value } => value
+        _ => fallback
+    }
+}
+
+pub fn ju64(obj: std.json.Value, key: str, fallback: u64) -> u64 {
+    let v = jget(obj, key)
+    v.as_u64() ?? fallback
+}
+
+pub fn jstr_field(key: str, val: str) -> str {
+    "${std.json.encode(key)}:${std.json.encode(val)}"
+}
+
+pub fn push_opt_str_field(mut fields: Vec<str>, key: str, val: str) {
+    if !val.is_empty() {
+        fields.push(jstr_field(key, val))
+    }
+}
+
+// =========================================================================
+// Wire-compatible JSON codecs (camelCase)
+// =========================================================================
+
+pub fn encode_manifest_json(m: StoreManifest) -> str {
+    let app_strs: Vec<str> = []
+    for e in m.apps {
+        let f: Vec<str> = []
+        push_opt_str_field(mut f, "attr", e.attr)
+        push_opt_str_field(mut f, "description", e.description)
+        push_opt_str_field(mut f, "flakeUrl", e.flake_url)
+        f.push(jstr_field("id", e.id))
+        push_opt_str_field(mut f, "inputName", e.input_name)
+        f.push(jstr_field("installedAt", if e.installed_at.is_empty() { "2026-01-01T00:00:00Z" } else { e.installed_at }))
+        f.push(jstr_field("kind", store_app_kind_str(e.kind)))
+        f.push(jstr_field("name", e.name))
+        push_opt_str_field(mut f, "outputAttr", e.output_attr)
+        app_strs.push("{${std.text.join(f, ",")}}")
+    }
+    let raw = "{\"apps\":[${std.text.join(app_strs, ",")}],\"version\":${m.version}}"
+    std.json.format_pretty(raw) ?? raw
+}
+
+pub fn decode_manifest_json(text: str) -> StoreManifest fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    let version = ju64(root, "version", 1u64)
+    let apps: Vec<StoreAppEntry> = []
+    let arr = jget(root, "apps")
+    if arr is .List { items } {
+        for i in 0..items.len() {
+            let item = items.get(i)
+            let kind = parse_store_app_kind(jstr(item, "kind")) ?? .Nixpkgs
+            let id = jstr(item, "id")
+            let name = jstr(item, "name")
+            if !id.is_empty() {
+                apps.push(StoreAppEntry {
+                    id
+                    name
+                    kind
+                    attr: jstr(item, "attr")
+                    flake_url: jstr(item, "flakeUrl")
+                    output_attr: jstr(item, "outputAttr")
+                    input_name: jstr(item, "inputName")
+                    description: jstr(item, "description")
+                    installed_at: jstr(item, "installedAt")
+                })
+            }
+        }
+    }
+    StoreManifest { version, apps }
+}
+
+pub fn encode_external_catalog_json(cat: ExternalSourceCatalog) -> str {
+    let items: Vec<str> = []
+    for s in cat.sources {
+        let f: Vec<str> = []
+        f.push(jstr_field("addedAt", if s.added_at.is_empty() { "2026-01-01T00:00:00Z" } else { s.added_at }))
+        f.push(jstr_field("id", s.id))
+        f.push(jstr_field("kind", external_kind_str(s.kind)))
+        f.push(jstr_field("name", s.name))
+        push_opt_str_field(mut f, "outputAttr", s.output_attr)
+        push_opt_str_field(mut f, "packageAttr", s.package_attr)
+        push_opt_str_field(mut f, "profilePath", s.profile_path)
+        f.push(jstr_field("sourcePath", s.source_path))
+        push_opt_str_field(mut f, "updateCommand", s.update_command)
+        items.push("{${std.text.join(f, ",")}}")
+    }
+    let raw = "{\"sources\":[${std.text.join(items, ",")}],\"version\":${cat.version}}"
+    std.json.format_pretty(raw) ?? raw
+}
+
+pub fn decode_external_catalog_json(text: str) -> ExternalSourceCatalog fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    let version = ju64(root, "version", 1u64)
+    let sources: Vec<ExternalPackageSource> = []
+    let arr = jget(root, "sources")
+    if arr is .List { items } {
+        for i in 0..items.len() {
+            let item = items.get(i)
+            let kind = parse_external_kind(jstr(item, "kind")) ?? .NixBuild
+            let id = jstr(item, "id")
+            if !id.is_empty() {
+                sources.push(ExternalPackageSource {
+                    id
+                    name: jstr(item, "name")
+                    kind
+                    source_path: jstr(item, "sourcePath")
+                    output_attr: jstr(item, "outputAttr")
+                    package_attr: jstr(item, "packageAttr")
+                    profile_path: jstr(item, "profilePath")
+                    update_command: jstr(item, "updateCommand")
+                    added_at: jstr(item, "addedAt")
+                })
+            }
+        }
+    }
+    ExternalSourceCatalog { version, sources }
+}
+
+pub fn encode_check_result_json(res: CheckResult) -> str {
+    let item_strs: Vec<str> = []
+    for it in res.items {
+        let f: Vec<str> = []
+        push_opt_str_field(mut f, "appBundlePath", it.app_bundle_path)
+        f.push(jstr_field("availableVersion", it.available_version))
+        f.push(jstr_field("currentVersion", it.current_version))
+        push_opt_str_field(mut f, "flakeInputName", it.flake_input_name)
+        f.push("\"isGUIApp\":${if it.is_gui_app { "true" } else { "false" }}")
+        push_opt_str_field(mut f, "manifestEntryID", it.manifest_entry_id)
+        f.push(jstr_field("pname", it.pname))
+        f.push(jstr_field("source", it.source))
+        item_strs.push("{${std.text.join(f, ",")}}")
+    }
+    let ext_strs: Vec<str> = []
+    for ext in res.external_sources {
+        let pkg_strs: Vec<str> = []
+        for p in ext.packages {
+            let pf: Vec<str> = []
+            pf.push(jstr_field("availableVersion", p.available_version))
+            pf.push(jstr_field("currentVersion", p.current_version))
+            pf.push("\"isInstalled\":${if p.is_installed { "true" } else { "false" }}")
+            pf.push(jstr_field("pname", p.pname))
+            pf.push(jstr_field("sourceID", p.source_id))
+            pf.push(jstr_field("sourceName", p.source_name))
+            pkg_strs.push("{${std.text.join(pf, ",")}}")
+        }
+        let ef: Vec<str> = []
+        ef.push(jstr_field("checkedAt", ext.checked_at))
+        push_opt_str_field(mut ef, "errorMessage", ext.error_message)
+        ef.push("\"packages\":[${std.text.join(pkg_strs, ",")}]")
+        ef.push(jstr_field("sourceID", ext.source_id))
+        ef.push(jstr_field("sourceName", ext.source_name))
+        ext_strs.push("{${std.text.join(ef, ",")}}")
+    }
+    let changed = if res.flake_lock_changed { "true" } else { "false" }
+    let raw = "{\"checkedAt\":${std.json.encode(res.checked_at)},\"externalSources\":[${std.text.join(ext_strs, ",")}],\"flakeLockChanged\":$changed,\"items\":[${std.text.join(item_strs, ",")}]}"
+    std.json.format_pretty(raw) ?? raw
+}
+
+pub fn decode_check_result_json(text: str) -> CheckResult fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    let checked_at = jstr(root, "checkedAt")
+    let flake_lock_changed = jbool(root, "flakeLockChanged", false)
+    let items: Vec<AppUpdateItem> = []
+    let arr = jget(root, "items")
+    if arr is .List { items: list } {
+        for i in 0..list.len() {
+            let it = list.get(i)
+            items.push(AppUpdateItem {
+                pname: jstr(it, "pname")
+                current_version: jstr(it, "currentVersion")
+                available_version: jstr(it, "availableVersion")
+                source: jstr(it, "source")
+                is_gui_app: jbool(it, "isGUIApp", false)
+                app_bundle_path: jstr(it, "appBundlePath")
+                manifest_entry_id: jstr(it, "manifestEntryID")
+                flake_input_name: jstr(it, "flakeInputName")
+            })
+        }
+    }
+    let external_sources: Vec<ExternalSourceCheckResult> = []
+    let earr = jget(root, "externalSources")
+    if earr is .List { items: elist } {
+        for i in 0..elist.len() {
+            let ext = elist.get(i)
+            let pkgs: Vec<ExternalSourcePackage> = []
+            let parr = jget(ext, "packages")
+            if parr is .List { items: plist } {
+                for j in 0..plist.len() {
+                    let p = plist.get(j)
+                    pkgs.push(ExternalSourcePackage {
+                        source_id: jstr(p, "sourceID")
+                        source_name: jstr(p, "sourceName")
+                        pname: jstr(p, "pname")
+                        current_version: jstr(p, "currentVersion")
+                        available_version: jstr(p, "availableVersion")
+                        is_installed: jbool(p, "isInstalled", false)
+                    })
+                }
+            }
+            external_sources.push(ExternalSourceCheckResult {
+                checked_at: jstr(ext, "checkedAt")
+                source_id: jstr(ext, "sourceID")
+                source_name: jstr(ext, "sourceName")
+                packages: move pkgs
+                error_message: jstr(ext, "errorMessage")
+            })
+        }
+    }
+    CheckResult { checked_at, items, flake_lock_changed, external_sources }
+}

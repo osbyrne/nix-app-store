@@ -1,0 +1,363 @@
+namespace nix_app_store
+
+pub const URL_SCHEME: str = "nix-app-store"
+
+@derive(Eq)
+pub enum UrlSchemeError {
+    UnsupportedScheme { scheme: str }
+    UnsupportedAction { action: str }
+    MissingTarget
+    InvalidPackageAttr { attr: str }
+    InvalidFlakeUrl { url: str }
+    InvalidOutputAttr { attr: str }
+}
+
+pub fn url_scheme_error_message(err: UrlSchemeError) -> str {
+    match err {
+        .UnsupportedScheme { scheme } => "Unsupported URL scheme: $scheme. Expected nix-app-store://."
+        .UnsupportedAction { action } => "Unsupported nix-app-store:// action: $action."
+        .MissingTarget => "Missing package (pkg) or flake URL in nix-app-store://install link."
+        .InvalidPackageAttr { attr } => "Invalid nixpkgs attribute: $attr."
+        .InvalidFlakeUrl { url } => "Unsupported or unsafe flake URL: $url. Allowed schemes: github:, gitlab:, sourcehut:, https://, git+https://."
+        .InvalidOutputAttr { attr } => "Invalid flake package output attribute: $attr."
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+pub fn percent_decode(input: str) -> str {
+    let raw = std.bytes.Bytes.new()
+    let i = 0u64
+    let n = input.len()
+    while i < n {
+        let b = input.byte(i)
+        if b == 37u8 && i + 2 < n {
+            let hi = hex_val(input.byte(i + 1))
+            let lo = hex_val(input.byte(i + 2))
+            if hi is .Some(h) && lo is .Some(l) {
+                raw.push_byte(h * 16u8 + l)
+                i += 3
+                continue
+            }
+        }
+        raw.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(raw.view_of())
+}
+
+pub fn percent_encode_query_value(input: str) -> str {
+    let out = std.text.Builder.with_capacity(input.len() + 16)
+    for i in 0..input.len() {
+        let b = input.byte(i)
+        if is_ascii_alnum(b) || b == 45u8 || b == 95u8 || b == 46u8 || b == 126u8 || b == 58u8 || b == 47u8 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_digit(b / 16u8))
+            out.push_byte(hex_digit(b % 16u8))
+        }
+    }
+    out.finish()
+}
+
+struct QueryPair {
+    key: str
+    value: str
+}
+
+fn parse_query_pairs(query: str, mut out: Vec<QueryPair>) {
+    if query.is_empty() { return }
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let eq = try { part.find("=")? } catch { NotFound => part.len() }
+        if eq < part.len() {
+            let k = ascii_lower(percent_decode(part[0..eq].clone()))
+            let v = percent_decode(part[eq + 1..part.len()].clone()).trim()
+            out.push(QueryPair { key: k, value: v })
+        } else {
+            let k = ascii_lower(percent_decode(part))
+            out.push(QueryPair { key: k, value: "" })
+        }
+    }
+}
+
+fn query_value(pairs: Vec<QueryPair>, key: str) -> str {
+    for p in pairs {
+        if p.key == key { return p.value.clone() }
+    }
+    ""
+}
+
+pub fn split_flake_reference(flake_ref: str, fallback_fragment: str) -> (str, str) {
+    let hash_pos = try { flake_ref.find("#")? } catch { NotFound => flake_ref.len() }
+    if hash_pos < flake_ref.len() {
+        let base = flake_ref[0..hash_pos].clone()
+        let attr = flake_ref[hash_pos + 1..flake_ref.len()].clone()
+        return (base, attr)
+    }
+    if !fallback_fragment.is_empty() {
+        return (flake_ref.clone(), fallback_fragment.clone())
+    }
+    (flake_ref.clone(), "")
+}
+
+pub fn validate_package_attr(attr: str) fails { UrlSchemeError } {
+    if attr.is_empty() || attr.len() > 128 {
+        fail .InvalidPackageAttr { attr: attr.clone() }
+    }
+    if attr.contains("..") || attr.starts_with(".") || attr.ends_with(".") {
+        fail .InvalidPackageAttr { attr: attr.clone() }
+    }
+    for i in 0..attr.len() {
+        if !is_attr_byte(attr.byte(i)) {
+            fail .InvalidPackageAttr { attr: attr.clone() }
+        }
+    }
+}
+
+pub fn validate_output_attr(attr: str) fails { UrlSchemeError } {
+    if attr.is_empty() || attr.len() > 128 {
+        fail .InvalidOutputAttr { attr: attr.clone() }
+    }
+    for i in 0..attr.len() {
+        if !is_attr_byte(attr.byte(i)) {
+            fail .InvalidOutputAttr { attr: attr.clone() }
+        }
+    }
+}
+
+fn is_forbidden_flake_byte(b: u8) -> bool {
+    if b <= 32u8 || b == 127u8 { return true }
+    b == 34u8 || b == 39u8 || b == 96u8 || b == 36u8 || b == 59u8
+        || b == 124u8 || b == 38u8 || b == 60u8 || b == 62u8 || b == 92u8
+        || b == 123u8 || b == 125u8 || b == 40u8 || b == 41u8 || b == 91u8
+        || b == 93u8 || b == 33u8
+}
+
+pub fn validate_flake_url(flake_url: str) fails { UrlSchemeError } {
+    if flake_url.is_empty() || flake_url.len() > 300 {
+        fail .InvalidFlakeUrl { url: flake_url.clone() }
+    }
+    let lowered = ascii_lower(flake_url)
+    let ok_prefix = lowered.starts_with("github:")
+        || lowered.starts_with("gitlab:")
+        || lowered.starts_with("sourcehut:")
+        || lowered.starts_with("https://")
+        || lowered.starts_with("git+https://")
+    if !ok_prefix {
+        fail .InvalidFlakeUrl { url: flake_url.clone() }
+    }
+    for i in 0..flake_url.len() {
+        if is_forbidden_flake_byte(flake_url.byte(i)) {
+            fail .InvalidFlakeUrl { url: flake_url.clone() }
+        }
+    }
+    if lowered.starts_with("github:") || lowered.starts_with("gitlab:") {
+        let colon = try { flake_url.find(":")? } catch { NotFound => flake_url.len() }
+        let body = if colon + 1 < flake_url.len() { flake_url[colon + 1..flake_url.len()].clone() } else { "" }
+        let segs = body.split("/")
+        let non_empty = 0u64
+        for seg in segs {
+            if !seg.is_empty() { non_empty += 1 }
+        }
+        if non_empty < 2 {
+            fail .InvalidFlakeUrl { url: flake_url.clone() }
+        }
+    }
+}
+
+fn sanitize_display_name(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len() <= 80 { return trimmed }
+    let end = trimmed.floor_char_boundary(80)
+    trimmed[0..end].clone()
+}
+
+pub fn prettify_package_name(attr: str) -> str {
+    let parts = attr.split(".")
+    let leaf = if parts.is_empty() { attr.clone() } else { parts[parts.len() - 1].clone() }
+    let cleaned = leaf.replace("-bin", "").replace("-desktop", "").replace("-macos", "")
+    let words: Vec<str> = []
+    for part in cleaned.split("-") {
+        if part.is_empty() { continue }
+        let b = part.byte(0)
+        if b >= 97u8 && b <= 122u8 {
+            let cap = std.text.Builder.with_capacity(part.len())
+            cap.push_byte(b - 32u8)
+            if part.len() > 1 {
+                cap.push_str_range(part, 1, part.len() - 1)
+            }
+            words.push(cap.finish())
+        } else {
+            words.push(part.clone())
+        }
+    }
+    std.text.join(words, " ")
+}
+
+fn infer_display_name(flake_url: str, output_attr: str) -> str {
+    if !output_attr.is_empty() && output_attr != "default" {
+        return prettify_package_name(output_attr)
+    }
+    let cleaned = flake_url
+        .replace("github:", "")
+        .replace("gitlab:", "")
+        .replace("git+https://", "")
+        .replace("https://", "")
+    let parts = cleaned.split("/")
+    if parts.len() >= 2 && !parts[1].is_empty() {
+        return prettify_package_name(parts[1])
+    }
+    prettify_package_name(cleaned)
+}
+
+pub fn parse_deep_link(raw_url: str) -> StoreDeepLink fails { UrlSchemeError } {
+    let trimmed_url = raw_url.trim()
+    let sep = try { trimmed_url.find("://")? } catch { NotFound => fail .MissingTarget }
+    let scheme = ascii_lower(trimmed_url[0..sep].clone())
+    if scheme != URL_SCHEME {
+        fail .UnsupportedScheme { scheme }
+    }
+    let rest = trimmed_url[sep + 3..trimmed_url.len()].clone()
+
+    // Split fragment first
+    let hash_pos = try { rest.find("#")? } catch { NotFound => rest.len() }
+    let before_frag = rest[0..hash_pos].clone()
+    let raw_fragment = if hash_pos < rest.len() { rest[hash_pos + 1..rest.len()].clone() } else { "" }
+
+    // Split query
+    let q_pos = try { before_frag.find("?")? } catch { NotFound => before_frag.len() }
+    let authority_and_path = before_frag[0..q_pos].clone()
+    let query_str = if q_pos < before_frag.len() { before_frag[q_pos + 1..before_frag.len()].clone() } else { "" }
+
+    // Split host (action) and path
+    let slash_pos = try { authority_and_path.find("/")? } catch { NotFound => authority_and_path.len() }
+    let action = ascii_lower(authority_and_path[0..slash_pos].clone())
+    let raw_path = if slash_pos < authority_and_path.len() { authority_and_path[slash_pos + 1..authority_and_path.len()].clone() } else { "" }
+
+    let pairs: Vec<QueryPair> = []
+    parse_query_pairs(query_str, mut pairs)
+
+    // Handle unencoded `#attr&name=...` where RFC 3986 places `attr&name=...` into fragment
+    let effective_fragment = raw_fragment.clone()
+    if !raw_fragment.is_empty() && raw_fragment.contains("&") {
+        let amp = try { raw_fragment.find("&")? } catch { NotFound => raw_fragment.len() }
+        effective_fragment = raw_fragment[0..amp].clone()
+        if amp + 1 < raw_fragment.len() {
+            parse_query_pairs(raw_fragment[amp + 1..raw_fragment.len()].clone(), mut pairs)
+        }
+    }
+
+    if action == "updates" { return .OpenUpdates }
+    if action == "installed" { return .OpenInstalled }
+    if action == "setup" || action == "settings" { return .OpenSetup }
+    if action == "search" {
+        let q = query_value(pairs, "q")
+        let resolved = if !q.is_empty() { q } else { query_value(pairs, "query") }
+        return .Search { query: resolved }
+    }
+    if action != "install" && !action.is_empty() {
+        fail .UnsupportedAction { action }
+    }
+
+    let raw_flake = query_value(pairs, "flake")
+    let q_pkg = query_value(pairs, "pkg")
+    let q_package = query_value(pairs, "package")
+    let q_attr = query_value(pairs, "attr")
+    let raw_pkg = if !q_pkg.is_empty() { q_pkg } else if !q_package.is_empty() { q_package } else { q_attr }
+    let raw_name = query_value(pairs, "name")
+    let q_desc = query_value(pairs, "description")
+    let raw_desc = if !q_desc.is_empty() { q_desc } else { query_value(pairs, "desc") }
+    let path_pkg = percent_decode(raw_path).trim_bytes { b => b == 47u8 }.trim()
+
+    if !raw_flake.is_empty() {
+        let (flake_base, frag_attr) = split_flake_reference(raw_flake, effective_fragment)
+        validate_flake_url(flake_base)?
+
+        let resolved_out = if !raw_pkg.is_empty() {
+            validate_output_attr(raw_pkg)?
+            raw_pkg
+        } else if !frag_attr.is_empty() {
+            validate_output_attr(frag_attr)?
+            frag_attr
+        } else {
+            "default"
+        }
+
+        let display_name = if !raw_name.is_empty() {
+            sanitize_display_name(raw_name)
+        } else {
+            sanitize_display_name(infer_display_name(flake_base, resolved_out))
+        }
+
+        return .Install {
+            request: InstallRequest {
+                display_name
+                kind: .Flake
+                flake_url: flake_base
+                output_attr: resolved_out
+                description: raw_desc
+                source_url: trimmed_url
+            }
+        }
+    }
+
+    let candidate_pkg = if !raw_pkg.is_empty() { raw_pkg } else { path_pkg }
+    if candidate_pkg.is_empty() {
+        fail .MissingTarget
+    }
+    validate_package_attr(candidate_pkg)?
+
+    let display_name = if !raw_name.is_empty() {
+        sanitize_display_name(raw_name)
+    } else {
+        prettify_package_name(candidate_pkg)
+    }
+
+    .Install {
+        request: InstallRequest {
+            display_name
+            kind: .Nixpkgs
+            nixpkgs_attr: candidate_pkg
+            description: raw_desc
+            source_url: trimmed_url
+        }
+    }
+}
+
+pub fn build_nixpkgs_install_url(pkg: str, name: str) -> str {
+    let url = "nix-app-store://install?pkg=${percent_encode_query_value(pkg)}"
+    if !name.is_empty() {
+        url.push("&name=${percent_encode_query_value(name)}")
+    }
+    url
+}
+
+pub fn build_flake_install_url(flake: str, pkg: str, name: str) -> str {
+    let url = "nix-app-store://install?flake=${percent_encode_query_value(flake)}"
+    if !pkg.is_empty() && pkg != "default" {
+        url.push("&pkg=${percent_encode_query_value(pkg)}")
+    }
+    if !name.is_empty() {
+        url.push("&name=${percent_encode_query_value(name)}")
+    }
+    url
+}
+
+pub fn build_landing_page_html_snippet(install_url: str, app_name: str) -> str {
+    let safe_name = app_name
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    "<a href=\"$install_url\" style=\"display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;background:#5277C3;color:#fff;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-weight:600;text-decoration:none;\">\n  Download $safe_name with Nix App Store\n</a>"
+}

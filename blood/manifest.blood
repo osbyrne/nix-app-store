@@ -1,0 +1,285 @@
+namespace nix_app_store
+
+@derive(Eq)
+pub enum ManifestError {
+    AlreadyInstalled { name: str }
+    NotFound { id: str }
+    InvalidEntry { detail: str }
+    Io { detail: str }
+}
+
+pub fn manifest_error_message(err: ManifestError) -> str {
+    match err {
+        .AlreadyInstalled { name } => "$name is already installed in Nix App Store."
+        .NotFound { id } => "App $id was not found in apps.json."
+        .InvalidEntry { detail } => "Invalid app entry: $detail"
+        .Io { detail } => "Manifest I/O error: $detail"
+    }
+}
+
+pub struct ManifestSnapshot {
+    pub has_manifest: bool
+    pub manifest_bytes: Vec<u8>
+    pub has_flake: bool
+    pub flake_bytes: Vec<u8>
+    pub has_lock: bool
+    pub lock_bytes: Vec<u8>
+}
+
+pub fn manifest_file_for(flake_dir: str) -> str {
+    std.path.join(flake_dir, "apps.json")
+}
+
+pub fn flake_file_for(flake_dir: str) -> str {
+    std.path.join(flake_dir, "flake.nix")
+}
+
+pub fn lock_file_for(flake_dir: str) -> str {
+    std.path.join(flake_dir, "flake.lock")
+}
+
+pub fn read_manifest(flake_dir: str) -> StoreManifest needs { std.sys.Fs } fails { ManifestError } {
+    let text = try { std.sys.Fs.read_text(manifest_file_for(flake_dir))? } catch {
+        std.sys.IoError { kind, path } => fail .Io { detail: "${std.sys.IoKind.message(kind)} ($path)" }
+        std.Malformed { .. } => fail .InvalidEntry { detail: "apps.json is not valid UTF-8" }
+    }
+    try { decode_manifest_json(text)? } catch {
+        _ => fail .InvalidEntry { detail: "apps.json is not valid JSON" }
+    }
+}
+
+pub fn load_manifest(flake_dir: str) -> StoreManifest needs { std.sys.Fs } {
+    try { read_manifest(flake_dir)? } catch { _ => StoreManifest {} }
+}
+
+pub fn save_manifest(flake_dir: str, manifest: StoreManifest) needs { std.sys.Fs } fails { ManifestError } {
+    try { std.sys.Fs.make_dir_all(flake_dir)? } catch {
+        e => fail .Io { detail: io_err_msg(e) }
+    }
+    let text = encode_manifest_json(manifest)
+    let bytes = std.bytes.of_str(text)
+    try { std.sys.Fs.write_atomic(manifest_file_for(flake_dir), bytes.view_of())? } catch {
+        e => fail .Io { detail: io_err_msg(e) }
+    }
+}
+
+pub fn take_manifest_snapshot(flake_dir: str) -> ManifestSnapshot needs { std.sys.Fs } fails { ManifestError } {
+    let m_path = manifest_file_for(flake_dir)
+    let f_path = flake_file_for(flake_dir)
+    let l_path = lock_file_for(flake_dir)
+
+    let has_manifest = file_exists(m_path)
+    let manifest_bytes: Vec<u8> = if has_manifest {
+        try { std.sys.Fs.read(m_path)? } catch { _ => [] }
+    } else { [] }
+
+    let has_flake = file_exists(f_path)
+    let flake_bytes: Vec<u8> = if has_flake {
+        try { std.sys.Fs.read(f_path)? } catch { _ => [] }
+    } else { [] }
+
+    let has_lock = file_exists(l_path)
+    let lock_bytes: Vec<u8> = if has_lock {
+        try { std.sys.Fs.read(l_path)? } catch {
+            e => fail .Io { detail: io_err_msg(e) }
+        }
+    } else { [] }
+
+    ManifestSnapshot {
+        has_manifest
+        manifest_bytes
+        has_flake
+        flake_bytes
+        has_lock
+        lock_bytes
+    }
+}
+
+pub fn restore_manifest_snapshot(flake_dir: str, snap: ManifestSnapshot) needs { std.sys.Fs } {
+    let m_path = manifest_file_for(flake_dir)
+    let f_path = flake_file_for(flake_dir)
+    let l_path = lock_file_for(flake_dir)
+
+    if snap.has_lock {
+        let _ = try { std.sys.Fs.write_atomic(l_path, snap.lock_bytes.view_of())? } catch { _ => () }
+    } else {
+        let _ = try { std.sys.Fs.remove(l_path)? } catch { _ => () }
+    }
+    if snap.has_manifest {
+        let _ = try { std.sys.Fs.write_atomic(m_path, snap.manifest_bytes.view_of())? } catch { _ => () }
+    } else {
+        let _ = try { std.sys.Fs.remove(m_path)? } catch { _ => () }
+    }
+    if snap.has_flake {
+        let _ = try { std.sys.Fs.write_atomic(f_path, snap.flake_bytes.view_of())? } catch { _ => () }
+    } else {
+        let _ = try { std.sys.Fs.remove(f_path)? } catch { _ => () }
+    }
+}
+
+pub fn prepare_managed_lock(flake_dir: str) needs { std.sys.Fs } {
+    if !is_managed_store_flake(flake_file_for(flake_dir)) { return }
+    let l_path = lock_file_for(flake_dir)
+    if !file_exists(l_path) { return }
+    // Rewrite atomically to ensure user ownership if a root-owned lock was left in a user-owned dir.
+    let bytes = try { std.sys.Fs.read(l_path)? } catch { _ => return }
+    let _ = try { std.sys.Fs.write_atomic(l_path, bytes.view_of())? } catch { _ => () }
+}
+
+pub fn sanitize_input_name(flake_url: str) -> str {
+    let lowered = ascii_lower(flake_url)
+    let stripped = flake_url.clone()
+    let prefixes = ["github:", "gitlab:", "sourcehut:", "git+https://", "https://", "http://"]
+    for pref in prefixes {
+        if lowered.starts_with(pref) {
+            stripped = flake_url[pref.len()..flake_url.len()].clone()
+            break
+        }
+    }
+    let sl = ascii_lower(stripped)
+    let parts: Vec<str> = []
+    let cur = std.text.Builder.new()
+    for i in 0..sl.len() {
+        let b = sl.byte(i)
+        if is_ascii_alnum(b) {
+            cur.push_byte(b)
+        } else if cur.len() > 0 {
+            parts.push(cur.to_str())
+            cur.clear()
+        }
+    }
+    if cur.len() > 0 {
+        parts.push(cur.to_str())
+    }
+    let limited: Vec<str> = []
+    let max_parts = std.num.min(4u64, parts.len())
+    for i in 0..max_parts {
+        limited.push(parts[i].clone())
+    }
+    let joined = std.text.join(limited, "_")
+    let base = if joined.is_empty() {
+        "custom"
+    } else if joined.len() > 40 {
+        joined[0..40].clone()
+    } else {
+        joined
+    }
+    "app_$base"
+}
+
+pub fn unique_input_name(flake_url: str, existing: Set<str>) -> str {
+    let base = sanitize_input_name(flake_url)
+    if !existing.contains(base) { return base }
+    let counter = 2u64
+    loop {
+        let candidate = "${base}_${counter}"
+        if !existing.contains(candidate) { return candidate }
+        counter += 1
+    }
+}
+
+pub fn make_manifest_entry(
+    request: InstallRequest,
+    existing_apps: Vec<StoreAppEntry>,
+    timestamp: str,
+) -> StoreAppEntry fails { ManifestError } {
+    match request.kind {
+        .Nixpkgs => {
+            if request.nixpkgs_attr.is_empty() {
+                fail .InvalidEntry { detail: "Missing nixpkgs attribute." }
+            }
+            let id = "nixpkgs:${request.nixpkgs_attr}"
+            for app in existing_apps {
+                if app.id == id {
+                    fail .AlreadyInstalled { name: request.display_name.clone() }
+                }
+            }
+            StoreAppEntry {
+                id
+                name: request.display_name.clone()
+                kind: .Nixpkgs
+                attr: request.nixpkgs_attr.clone()
+                description: request.description.clone()
+                installed_at: timestamp.clone()
+            }
+        }
+        .Flake => {
+            if request.flake_url.is_empty() {
+                fail .InvalidEntry { detail: "Missing flake URL." }
+            }
+            let out_attr = if request.output_attr.is_empty() { "default" } else { request.output_attr.clone() }
+            let id = "flake:${request.flake_url}#$out_attr"
+            for app in existing_apps {
+                if app.id == id {
+                    fail .AlreadyInstalled { name: request.display_name.clone() }
+                }
+            }
+            // Reuse input_name if same flake_url is already referenced
+            let input_name = ""
+            for app in existing_apps {
+                if app.kind == .Flake && app.flake_url == request.flake_url && !app.input_name.is_empty() {
+                    input_name = app.input_name.clone()
+                    break
+                }
+            }
+            if input_name.is_empty() {
+                let existing_inputs: Set<str> = Set.new()
+                for app in existing_apps {
+                    if !app.input_name.is_empty() {
+                        existing_inputs.insert(app.input_name.clone())
+                    }
+                }
+                input_name = unique_input_name(request.flake_url, existing_inputs)
+            }
+            StoreAppEntry {
+                id
+                name: request.display_name.clone()
+                kind: .Flake
+                flake_url: request.flake_url.clone()
+                output_attr: out_attr
+                input_name
+                description: request.description.clone()
+                installed_at: timestamp.clone()
+            }
+        }
+    }
+}
+
+pub fn add_manifest_app(
+    flake_dir: str,
+    request: InstallRequest,
+) -> (StoreManifest, StoreAppEntry) needs { std.sys.Clock, std.sys.Fs } fails { ManifestError } {
+    let manifest = load_manifest(flake_dir)
+    let entry = make_manifest_entry(request, manifest.apps, now_iso8601())?
+    manifest.apps.push(entry.clone())
+    manifest.apps.sort_by { a, b => cmp_ascii_case_insensitive(a.name, b.name) }
+    save_manifest(flake_dir, manifest)?
+    (manifest, entry)
+}
+
+pub fn remove_manifest_app(
+    flake_dir: str,
+    id: str,
+) -> (StoreManifest, StoreAppEntry) needs { std.sys.Fs } fails { ManifestError } {
+    let manifest = load_manifest(flake_dir)
+    let found_idx = manifest.apps.len()
+    for i in 0..manifest.apps.len() {
+        if manifest.apps[i].id == id {
+            found_idx = i
+            break
+        }
+    }
+    if found_idx == manifest.apps.len() {
+        fail .NotFound { id: id.clone() }
+    }
+    let removed = manifest.apps[found_idx].clone()
+    let next_apps: Vec<StoreAppEntry> = []
+    for i in 0..manifest.apps.len() {
+        if i != found_idx {
+            next_apps.push(manifest.apps[i].clone())
+        }
+    }
+    manifest.apps = move next_apps
+    save_manifest(flake_dir, manifest)?
+    (manifest, removed)
+}

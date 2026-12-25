@@ -6,6 +6,10 @@
       url = "github:osbyrne/mac-app-updater";
       flake = false;
     };
+    blood-src = {
+      url = "github:anomalyco/blood/v0.0.22";
+      flake = false;
+    };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     git-hooks = {
       url = "github:cachix/git-hooks.nix";
@@ -17,22 +21,33 @@
     {
       self,
       updater,
+      blood-src,
       nixpkgs,
       git-hooks,
     }:
     let
-      darwinSystems = [
-        "aarch64-darwin"
-        "x86_64-darwin"
-      ];
+      darwinSystems = [ "aarch64-darwin" ];
       forAllDarwinSystems =
         f: nixpkgs.lib.genAttrs darwinSystems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forAllDarwinSystems (pkgs: rec {
-        nix-app-store = pkgs.callPackage ./nix/package.nix { inherit updater; };
-        default = nix-app-store;
-      });
+      packages = nixpkgs.lib.genAttrs darwinSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        rec {
+          blood = pkgs.callPackage ./nix/blood.nix { };
+          nix-app-store = pkgs.callPackage ./blood {
+            inherit
+              blood
+              blood-src
+              updater
+              ;
+          };
+          default = nix-app-store;
+        }
+      );
 
       checks = forAllDarwinSystems (pkgs: {
         pre-commit-check = git-hooks.lib.${pkgs.stdenv.hostPlatform.system}.run {
@@ -44,15 +59,16 @@
         };
       });
 
-      devShells = forAllDarwinSystems (
-        pkgs:
+      devShells = nixpkgs.lib.genAttrs darwinSystems (
+        system:
         let
-          preCommit = self.checks.${pkgs.stdenv.hostPlatform.system}.pre-commit-check;
+          pkgs = nixpkgs.legacyPackages.${system};
+          preCommit = self.checks.${system}.pre-commit-check;
         in
         {
           default = pkgs.mkShell {
             packages = [
-              pkgs.swift
+              self.packages.${system}.blood
               pkgs.darwin.sigtool
               pkgs.nixfmt
             ]

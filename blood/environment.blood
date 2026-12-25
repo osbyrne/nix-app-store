@@ -1,0 +1,127 @@
+namespace nix_app_store
+
+pub fn current_architecture() -> str {
+    "aarch64-darwin"
+}
+
+pub fn current_username() -> str needs { std.sys.Env } {
+    let u = std.sys.Env.var("USER") ?? ""
+    if !u.is_empty() { return u }
+    std.sys.Env.var("LOGNAME") ?? "user"
+}
+
+pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let nix_exists = is_executable_file(config.nix_bin)
+        || is_executable_file("/nix/var/nix/profiles/default/bin/nix")
+
+    let is_determinate = file_exists("/etc/nix/nix.custom.conf")
+        || file_exists("/usr/local/bin/determinate-nixd")
+        || file_exists("/nix/determinate-nixd")
+
+    let nix_version = ""
+    if nix_exists {
+        let bin = if is_executable_file(config.nix_bin) {
+            config.nix_bin.clone()
+        } else {
+            "/nix/var/nix/profiles/default/bin/nix"
+        }
+        let res = try { run_capturing(bin, ["--version"], "", [])? } catch {
+            _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+        }
+        if res.exit_code == 0u8 {
+            nix_version = res.stdout.trim()
+        }
+    }
+
+    let darwin_exists = is_executable_file(config.darwin_rebuild_bin)
+        || is_executable_file("/run/current-system/sw/bin/darwin-rebuild")
+
+    let flake_file = config_flake_file(config)
+    let flake_exists = file_exists(flake_file)
+    let is_managed = flake_exists && is_managed_store_flake(flake_file)
+    let manifest_exists = file_exists(config_manifest_file(config))
+    let launch_agent_installed = launch_agent_is_installed()
+
+    EnvironmentStatus {
+        nix_installed: nix_exists
+        is_determinate_nix: is_determinate
+        nix_version
+        darwin_rebuild_installed: darwin_exists
+        flake_exists
+        is_managed_store_flake: is_managed
+        manifest_exists
+        launch_agent_installed
+        architecture: current_architecture()
+        username: current_username()
+        host_name: config.host_name.clone()
+    }
+}
+
+pub fn install_determinate_nix(log: LogTarget) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    emit_log(log, "Starting Determinate Nix installation for macOS...")
+    emit_log(log, "Requesting administrator authorization (Touch ID / password)...")
+    let cmd = "curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install --no-confirm"
+    run_privileged_shell(cmd, log)?
+    emit_log(log, "Determinate Nix installation finished.")
+}
+
+pub fn initialize_store_flake(
+    config: AppConfig,
+    use_determinate_nix: bool,
+    log: LogTarget,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { OpError } {
+    let dir = config.flake_path.clone()
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        e => fail OpError { message: "Failed to create store directory $dir: ${io_err_msg(e)}" }
+    }
+
+    let manifest_path = config_manifest_file(config)
+    let manifest = if file_exists(manifest_path) {
+        let m = load_manifest(dir)
+        emit_log(log, "Loaded existing manifest at $manifest_path (${m.apps.len()} apps).")
+        m
+    } else {
+        let m = StoreManifest {}
+        try { save_manifest(dir, m)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        emit_log(log, "Created apps.json manifest at $manifest_path.")
+        m
+    }
+
+    let flake_path = config_flake_file(config)
+    if file_exists(flake_path) && !is_managed_store_flake(flake_path) {
+        emit_log(log, "Existing custom flake.nix detected at $flake_path; preserving it untouched.")
+        return
+    }
+
+    let params = StoreFlakeParameters {
+        host_name: config.host_name.clone()
+        username: current_username()
+        architecture: current_architecture()
+        allow_unfree: config.allow_unfree
+        use_determinate_nix
+    }
+    let content = generate_flake_nix(manifest, params)
+    let bytes = std.bytes.of_str(content)
+    try { std.sys.Fs.write_atomic(flake_path, bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to write $flake_path: ${io_err_msg(e)}" }
+    }
+    emit_log(log, "Generated Nix App Store flake.nix at $flake_path (host: ${config.host_name}, arch: ${current_architecture()}).")
+}
+
+pub fn bootstrap_nix_darwin(
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let status = inspect_environment(config)
+    if !status.nix_installed {
+        fail OpError { message: "Nix is not installed yet. Install Determinate Nix first." }
+    }
+    initialize_store_flake(config, true, log)?
+    if uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
+        fail OpError { message: "A separate /etc/nix-darwin configuration exists. Install apps directly or select the system flake in Setup." }
+    }
+    apply_configuration(config, false, log)?
+    emit_log(log, "nix-darwin bootstrap complete.")
+}

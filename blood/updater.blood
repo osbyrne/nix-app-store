@@ -1,0 +1,290 @@
+namespace nix_app_store
+
+pub fn user_profile_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), "Applications/Nix App Store Apps")
+}
+
+pub fn uses_user_applications(config: AppConfig, system_flake: str) -> bool needs { std.sys.Fs } {
+    let local_flake = config_flake_file(config)
+    if !is_managed_store_flake(local_flake) { return false }
+    if !file_exists(system_flake) { return false }
+    let resolved_sys = try { std.sys.Fs.resolve(system_flake)? } catch { _ => system_flake.clone() }
+    let resolved_local = try { std.sys.Fs.resolve(local_flake)? } catch { _ => local_flake.clone() }
+    resolved_sys != resolved_local
+}
+
+fn write_managed_flake(config: AppConfig, manifest: StoreManifest, is_determinate: bool) needs { std.sys.Env, std.sys.Fs } fails { OpError } {
+    let params = StoreFlakeParameters {
+        host_name: config.host_name.clone()
+        username: current_username()
+        architecture: current_architecture()
+        allow_unfree: config.allow_unfree
+        use_determinate_nix: is_determinate
+    }
+    let content = generate_flake_nix(manifest, params)
+    let bytes = std.bytes.of_str(content)
+    let flake_path = config_flake_file(config)
+    try { std.sys.Fs.write_atomic(flake_path, bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to write $flake_path: ${io_err_msg(e)}" }
+    }
+}
+
+fn lock_inputs(config: AppConfig, refresh: bool, log: LogTarget) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    prepare_managed_lock(config.flake_path)
+    emit_log(log, "Locking flake inputs...")
+    let args: Vec<str> = ["flake", "lock"]
+    if refresh { args.push("--refresh") }
+    let code = run_streaming(config.nix_bin, args, config.flake_path, [], log)?
+    if code != 0u8 {
+        fail OpError { message: "Failed to lock flake inputs (exit $code)." }
+    }
+}
+
+pub fn apply_configuration(
+    config: AppConfig,
+    refresh_inputs: bool,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    lock_inputs(config, refresh_inputs, log)?
+    if uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
+        emit_log(log, "Installing apps for this user, preserving /etc/nix-darwin...")
+        let link = user_profile_path()
+        let parent = std.path.parent(link) ?? home_dir()
+        try { std.sys.Fs.make_dir_all(parent)? } catch {
+            e => fail OpError { message: "Failed to create $parent: ${io_err_msg(e)}" }
+        }
+        let target = ".#darwinConfigurations.${config.host_name}.config.system.build.applications"
+        let code = run_streaming(
+            config.nix_bin,
+            ["build", "--no-update-lock-file", "--out-link", link, target],
+            config.flake_path,
+            [],
+            log,
+        )?
+        if code != 0u8 {
+            fail OpError { message: "Application build failed (exit $code)." }
+        }
+        return
+    }
+
+    let escaped_ref = shell_escape("${config.flake_path}#${config.host_name}")
+    let command = if is_executable_file(config.darwin_rebuild_bin) {
+        "${shell_escape(config.darwin_rebuild_bin)} switch --no-update-lock-file --flake $escaped_ref"
+    } else {
+        "${shell_escape(config.nix_bin)} --extra-experimental-features 'nix-command flakes' run nix-darwin/master#darwin-rebuild -- switch --no-update-lock-file --flake $escaped_ref"
+    }
+
+    emit_log(log, "Requesting administrator authorization for darwin-rebuild switch...")
+    run_privileged_shell(command, log)?
+}
+
+pub fn install_app(
+    config: AppConfig,
+    request: InstallRequest,
+    log: LogTarget,
+) -> StoreAppEntry needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let status = inspect_environment(config)
+    if !status.nix_installed {
+        fail OpError { message: "Determinate Nix is not installed. Complete Setup first." }
+    }
+    if !status.flake_exists {
+        initialize_store_flake(config, true, log)?
+    }
+
+    let is_managed = is_managed_store_flake(config_flake_file(config))
+    if !is_managed && request.kind == .Flake {
+        fail OpError {
+            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Switch to a managed Nix App Store flake (~/.config/nix-app-store) in Setup to auto-add third-party flake inputs, or add ${request_target_summary(request)} to your dotfiles flake manually."
+        }
+    }
+
+    let snap = try { take_manifest_snapshot(config.flake_path)? } catch {
+        e => fail OpError { message: manifest_error_message(e) }
+    }
+
+    let outcome: Result<StoreAppEntry, OpError> = try {
+        emit_log(log, "Adding ${request.display_name} (${request_target_summary(request)}) to apps.json...")
+        let (manifest, entry) = try { add_manifest_app(config.flake_path, request)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        if is_managed {
+            write_managed_flake(config, manifest, true)?
+            emit_log(log, "Updated Nix App Store flake.nix.")
+        }
+        apply_configuration(config, request.kind == .Flake, log)?
+        emit_log(log, "Successfully installed ${entry.name}.")
+        .Ok(entry)
+    } catch {
+        e => .Err(e)
+    }
+
+    match outcome {
+        .Ok(entry) => entry
+        .Err(err) => {
+            emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
+            restore_manifest_snapshot(config.flake_path, snap)
+            fail err
+        }
+    }
+}
+
+pub fn remove_app(
+    config: AppConfig,
+    id: str,
+    log: LogTarget,
+) -> StoreAppEntry needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let is_managed = is_managed_store_flake(config_flake_file(config))
+    let snap = try { take_manifest_snapshot(config.flake_path)? } catch {
+        e => fail OpError { message: manifest_error_message(e) }
+    }
+
+    let outcome: Result<StoreAppEntry, OpError> = try {
+        let (manifest, removed) = try { remove_manifest_app(config.flake_path, id)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        emit_log(log, "Removed ${removed.name} from apps.json.")
+        if is_managed {
+            write_managed_flake(config, manifest, true)?
+            emit_log(log, "Updated Nix App Store flake.nix.")
+        }
+        apply_configuration(config, false, log)?
+        emit_log(log, "Successfully removed ${removed.name}.")
+        .Ok(removed)
+    } catch {
+        e => .Err(e)
+    }
+
+    match outcome {
+        .Ok(removed) => removed
+        .Err(err) => {
+            emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
+            restore_manifest_snapshot(config.flake_path, snap)
+            fail err
+        }
+    }
+}
+
+fn prepare_update(config: AppConfig) needs { std.sys.Env, std.sys.Fs } fails { OpError } {
+    prepare_managed_lock(config.flake_path)
+    if is_managed_store_flake(config_flake_file(config)) {
+        let manifest = try { read_manifest(config.flake_path)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        write_managed_flake(config, manifest, true)?
+    }
+}
+
+pub fn run_update_all(
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if !file_exists(config_flake_file(config)) {
+        emit_log(log, "No store flake at ${config.flake_path}; skipping nix-darwin update.")
+        emit_log(log, "System update complete.")
+        return
+    }
+    emit_log(log, "Step 1/2: Running nix flake update in ${config.flake_path}...")
+    prepare_update(config)?
+    let code = run_streaming(config.nix_bin, ["flake", "update"], config.flake_path, [], log)?
+    if code != 0u8 {
+        fail OpError { message: "nix flake update failed (exit code $code)" }
+    }
+    emit_log(log, "Step 2/2: Applying configuration...")
+    apply_configuration(config, false, log)?
+    emit_log(log, "System update complete.")
+}
+
+pub fn run_update_input(
+    config: AppConfig,
+    input_name: str,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    emit_log(log, "Step 1/2: Updating flake input '$input_name' in ${config.flake_path}...")
+    prepare_update(config)?
+    let code = run_streaming(config.nix_bin, ["flake", "update", input_name.clone()], config.flake_path, [], log)?
+    if code != 0u8 {
+        fail OpError { message: "nix flake update $input_name failed (exit code $code)" }
+    }
+    emit_log(log, "Step 2/2: Applying configuration...")
+    apply_configuration(config, false, log)?
+    emit_log(log, "Updated $input_name successfully.")
+}
+
+pub fn update_external_source(
+    config: AppConfig,
+    source: ExternalPackageSource,
+    log: LogTarget,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    emit_log(log, "Updating external source ${source.name}...")
+    let cwd = resolved_source_directory(source)
+    let custom_cmd = source.update_command.trim()
+    if !custom_cmd.is_empty() {
+        emit_log(log, "Running custom update command: $custom_cmd")
+        let code = run_streaming("/bin/zsh", ["-lc", custom_cmd], cwd, [], log)?
+        if code != 0u8 {
+            fail OpError { message: "Update command failed (exit code $code)." }
+        }
+        emit_log(log, "Updated ${source.name}.")
+        return
+    }
+
+    let profile = source.profile_path.trim()
+    let out_link = if profile.is_empty() { "" } else { expand_tilde(profile) }
+
+    match source.kind {
+        .Flake => {
+            let attr = if source.output_attr.is_empty() { "default" } else { source.output_attr.clone() }
+            let target = "path:$cwd#$attr"
+            let args: Vec<str> = ["--extra-experimental-features", "nix-command flakes", "build", "--no-update-lock-file"]
+            if !out_link.is_empty() {
+                args.push("--out-link")
+                args.push(out_link.clone())
+            } else {
+                args.push("--no-link")
+            }
+            args.push(target.clone())
+            emit_log(log, "Running nix build $target...")
+            let code = run_streaming(config.nix_bin, args, cwd, [], log)?
+            if code != 0u8 {
+                fail OpError { message: "nix build failed (exit code $code)." }
+            }
+        }
+        .NixBuild => {
+            let file = nix_build_file_path(source)
+            let expr = "let v = import (builtins.toPath \"${escape_nix_string(file)}\");\nin if builtins.isFunction v then v {} else v"
+            let args: Vec<str> = ["--extra-experimental-features", "nix-command flakes", "build", "--impure", "--expr", expr]
+            if !out_link.is_empty() {
+                args.push("--out-link")
+                args.push(out_link.clone())
+            } else {
+                args.push("--no-link")
+            }
+            emit_log(log, "Building ${source.name} from $file...")
+            let code = run_streaming(config.nix_bin, args, cwd, [], log)?
+            if code != 0u8 {
+                fail OpError { message: "nix build failed (exit code $code)." }
+            }
+        }
+    }
+
+    if out_link.is_empty() {
+        emit_log(log, "Built ${source.name} successfully, but no active profile is configured to update.")
+    } else {
+        emit_log(log, "Updated profile at $out_link.")
+    }
+    emit_log(log, "Updated ${source.name}.")
+}
+
+pub fn sync_managed_flake(
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if !is_managed_store_flake(config_flake_file(config)) {
+        fail OpError { message: "Flake at ${config.flake_path} is not managed by Nix App Store." }
+    }
+    let manifest = load_manifest(config.flake_path)
+    write_managed_flake(config, manifest, true)?
+    emit_log(log, "Regenerated flake.nix; applying configuration...")
+    apply_configuration(config, false, log)?
+    emit_log(log, "Configuration synced.")
+}

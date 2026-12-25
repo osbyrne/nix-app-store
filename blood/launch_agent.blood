@@ -1,0 +1,91 @@
+namespace nix_app_store
+
+pub const LAUNCH_AGENT_LABEL: str = "dev.osbyrne.nix-app-store.check"
+
+pub fn user_agent_plist_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), "Library/LaunchAgents/$LAUNCH_AGENT_LABEL.plist")
+}
+
+pub fn darwin_module_agent_plist_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), "Library/LaunchAgents/org.nixos.nix-app-store-check.plist")
+}
+
+pub fn launch_agent_is_installed() -> bool needs { std.sys.Env, std.sys.Fs } {
+    file_exists(user_agent_plist_path()) || file_exists(darwin_module_agent_plist_path())
+}
+
+fn xml_escape(s: str) -> str {
+    s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+}
+
+pub fn generate_launch_agent_plist(executable_path: str, config: AppConfig) -> str {
+    let exe = xml_escape(executable_path)
+    let fp = xml_escape(config.flake_path)
+    let hn = xml_escape(config.host_name)
+    let path_env = xml_escape(DEFAULT_PATH)
+    let b = std.text.Builder.with_capacity(1024)
+    b.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    b.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
+    b.push_str("<plist version=\"1.0\">\n<dict>\n")
+    b.push_str("  <key>Label</key>\n  <string>$LAUNCH_AGENT_LABEL</string>\n")
+    b.push_str("  <key>ProgramArguments</key>\n  <array>\n")
+    b.push_str("    <string>$exe</string>\n    <string>--check</string>\n  </array>\n")
+    b.push_str("  <key>StartInterval</key>\n  <integer>${config.update_check_interval_seconds}</integer>\n")
+    b.push_str("  <key>RunAtLoad</key>\n  <false/>\n")
+    b.push_str("  <key>StandardOutPath</key>\n  <string>/tmp/nix-app-store-check.out.log</string>\n")
+    b.push_str("  <key>StandardErrorPath</key>\n  <string>/tmp/nix-app-store-check.err.log</string>\n")
+    b.push_str("  <key>EnvironmentVariables</key>\n  <dict>\n")
+    b.push_str("    <key>NIX_APP_STORE_FLAKE_PATH</key>\n    <string>$fp</string>\n")
+    b.push_str("    <key>NIX_APP_STORE_HOST</key>\n    <string>$hn</string>\n")
+    b.push_str("    <key>PATH</key>\n    <string>$path_env</string>\n")
+    b.push_str("  </dict>\n</dict>\n</plist>\n")
+    b.finish()
+}
+
+fn current_uid() -> str needs { std.sys.Env, std.sys.Process } {
+    let res = try { run_capturing("/usr/bin/id", ["-u"], "", [])? } catch {
+        _ => return "501"
+    }
+    let u = res.stdout.trim()
+    if u.is_empty() { "501" } else { u }
+}
+
+pub fn install_user_agent(
+    executable_path: str,
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let plist_path = user_agent_plist_path()
+    let agents_dir = std.path.parent(plist_path) ?? home_dir()
+    try { std.sys.Fs.make_dir_all(agents_dir)? } catch {
+        e => fail OpError { message: "Failed to create LaunchAgents dir: ${io_err_msg(e)}" }
+    }
+    let xml = generate_launch_agent_plist(executable_path, config)
+    let bytes = std.bytes.of_str(xml)
+    try { std.sys.Fs.write_atomic(plist_path, bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to write LaunchAgent plist: ${io_err_msg(e)}" }
+    }
+
+    let uid = current_uid()
+    let _ = try { run_capturing("/bin/launchctl", ["bootout", "gui/$uid/$LAUNCH_AGENT_LABEL"], "", [])? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+    let res = run_capturing("/bin/launchctl", ["bootstrap", "gui/$uid", plist_path.clone()], "", [])?
+    if res.exit_code != 0u8 {
+        emit_log(log, "launchctl bootstrap returned ${res.exit_code}: ${res.stderr.trim()}")
+    } else {
+        emit_log(log, "Installed background update LaunchAgent ($plist_path).")
+    }
+}
+
+pub fn remove_user_agent(log: LogTarget) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let uid = current_uid()
+    let _ = try { run_capturing("/bin/launchctl", ["bootout", "gui/$uid/$LAUNCH_AGENT_LABEL"], "", [])? } catch { _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" } }
+    let plist_path = user_agent_plist_path()
+    if file_exists(plist_path) {
+        try { std.sys.Fs.remove(plist_path)? } catch {
+            e => fail OpError { message: "Failed to remove LaunchAgent plist: ${io_err_msg(e)}" }
+        }
+        emit_log(log, "Removed background update LaunchAgent.")
+    }
+}

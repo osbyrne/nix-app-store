@@ -54,28 +54,28 @@ describe("protocol link builders", () => {
     });
   });
 
-  it("extracts the latest universal .dmg asset from a GitHub release payload", () => {
+  it("extracts the latest Apple Silicon .dmg asset from a GitHub release payload", () => {
     const release = extractLatestDmgRelease({
-      tag_name: "v0.2.0",
-      html_url: "https://github.com/osbyrne/nix-app-store/releases/tag/v0.2.0",
+      tag_name: "v0.5.0",
+      html_url: "https://github.com/osbyrne/nix-app-store/releases/tag/v0.5.0",
       assets: [
         {
-          name: "NixAppStore-0.2.0-universal.zip",
+          name: "NixAppStore-0.5.0-macos-arm64.zip",
           browser_download_url:
-            "https://github.com/osbyrne/nix-app-store/releases/download/v0.2.0/NixAppStore-0.2.0-universal.zip",
+            "https://github.com/osbyrne/nix-app-store/releases/download/v0.5.0/NixAppStore-0.5.0-macos-arm64.zip",
         },
         {
-          name: "NixAppStore-0.2.0-universal.dmg",
+          name: "NixAppStore-0.5.0-macos-arm64.dmg",
           browser_download_url:
-            "https://github.com/osbyrne/nix-app-store/releases/download/v0.2.0/NixAppStore-0.2.0-universal.dmg",
+            "https://github.com/osbyrne/nix-app-store/releases/download/v0.5.0/NixAppStore-0.5.0-macos-arm64.dmg",
         },
       ],
     });
     expect(release).toEqual({
-      version: "v0.2.0",
-      dmgName: "NixAppStore-0.2.0-universal.dmg",
+      version: "v0.5.0",
+      dmgName: "NixAppStore-0.5.0-macos-arm64.dmg",
       dmgUrl:
-        "https://github.com/osbyrne/nix-app-store/releases/download/v0.2.0/NixAppStore-0.2.0-universal.dmg",
+        "https://github.com/osbyrne/nix-app-store/releases/download/v0.5.0/NixAppStore-0.5.0-macos-arm64.dmg",
     });
   });
 });

@@ -1,0 +1,269 @@
+namespace nix_app_store
+
+pub const DEFAULT_PATH: str = "/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+@derive(Copy, Eq)
+pub enum LogTarget {
+    Silent
+    Stderr
+    WorkerJson
+}
+
+pub fn emit_log(target: LogTarget, line: str) needs { std.sys.Stdio } {
+    let clean = line.trim_end()
+    if clean.is_empty() { return }
+    match target {
+        .Silent => {}
+        .Stderr => std.sys.Stdio.eprintln("[nix-app-store] $clean")
+        .WorkerJson => {
+            let msg = "{\"kind\":\"log\",\"line\":${std.json.encode(clean)}}\n"
+            let bytes = std.bytes.of_str(msg)
+            let _ = try { std.sys.Stdio.write_out(bytes.view_of())? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+}
+
+@derive(Eq)
+pub struct OpError {
+    pub message: str
+}
+
+pub fn op_err(msg: str) -> OpError {
+    OpError { message: msg.clone() }
+}
+
+pub fn io_err_msg(err: std.sys.IoError) -> str {
+    "${std.sys.IoKind.message(err.kind)} (${err.path})"
+}
+
+pub fn shell_escape(value: str) -> str {
+    let escaped = value.replace("'", "'\\''")
+    "'$escaped'"
+}
+
+pub fn applescript_escape(value: str) -> str {
+    value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+}
+
+pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is .File) { return false }
+    (st.mode & 73u16) != 0u16
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    st.kind is .Dir
+}
+
+pub fn exit_code_u8(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code
+        .Signal { number } => 128u8 + number
+        .Unknown => 1u8
+    }
+}
+
+fn build_env_list(extra: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let env_map: Map<str, str> = Map.new()
+    for pair in std.sys.Env.vars() {
+        let (k, v) = pair
+        env_map.insert(k.clone(), v.clone())
+    }
+    env_map.insert("PATH", DEFAULT_PATH.clone())
+    for pair in extra {
+        let (k, v) = pair
+        env_map.insert(k.clone(), v.clone())
+    }
+    let out: Vec<str> = []
+    let keys = env_map.keys()
+    for k in keys {
+        if env_map.get_cloned(k) is .Some(v) {
+            out.push("$k=$v")
+        }
+    }
+    out
+}
+
+pub struct RunResult {
+    pub exit_code: u8
+    pub stdout: str
+    pub stderr: str
+}
+
+pub fn run_capturing(
+    executable: str,
+    args: Vec<str>,
+    cwd: str,
+    extra_env: Vec<(str, str)>,
+) -> RunResult needs { std.sys.Env, std.sys.Process } fails { OpError } {
+    let cmd = std.sys.command(executable)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.env = .Some(build_env_list(extra_env))
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        e => fail OpError { message: "Failed to run $executable: ${io_err_msg(e)}" }
+    }
+    RunResult {
+        exit_code: exit_code_u8(out.status)
+        stdout: out.stdout
+        stderr: out.stderr
+    }
+}
+
+fn flush_lines(mut buf: std.bytes.Bytes, log: LogTarget, final_flush: bool) needs { std.sys.Stdio } {
+    loop {
+        let view = buf.view_of()
+        let nl_pos = view.len()
+        for i in 0..view.len() {
+            if view[i] == 10u8 {
+                nl_pos = i
+                break
+            }
+        }
+        if nl_pos < view.len() {
+            let line = std.text.from_utf8_lossy(view[0..nl_pos])
+            emit_log(log, line)
+            let rem = std.bytes.Bytes.new()
+            if nl_pos + 1 < view.len() {
+                rem.push_bytes(view[nl_pos + 1..view.len()])
+            }
+            buf = move rem
+        } else {
+            break
+        }
+    }
+    if final_flush && buf.len() > 0 {
+        let line = std.text.from_utf8_lossy(buf.view_of())
+        emit_log(log, line)
+        buf.clear()
+    }
+}
+
+pub fn run_streaming(
+    executable: str,
+    args: Vec<str>,
+    cwd: str,
+    extra_env: Vec<(str, str)>,
+    log: LogTarget,
+) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let cmd = std.sys.command(executable)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.env = .Some(build_env_list(extra_env))
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .MergeStdout
+        own_group: false
+        reset_sigpipe: true
+        detached: false
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+        e => fail OpError { message: "Failed to start $executable: ${io_err_msg(e)}" }
+    }
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = try { child.read_stdout_within(mut buf, 100000000u64)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                let done = try { child.try_wait()? } catch { _ => .None }
+                if done is .Some(_) { break }
+                continue
+            }
+            _ => break
+        }
+        if n == 0 { break }
+        flush_lines(mut buf, log, false)
+    }
+    flush_lines(mut buf, log, true)
+    let status = try { child.wait()? } catch {
+        e => fail OpError { message: "Failed waiting for $executable: ${io_err_msg(e)}" }
+    }
+    exit_code_u8(status)
+}
+
+pub fn run_privileged_shell(
+    command: str,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let stamp = std.time.wall_ns()
+    let pid = std.sys.Process.pid()
+    let log_path = "/tmp/nix-app-store-priv-$pid-$stamp.log"
+    let empty_bytes = std.bytes.of_str("")
+    let _ = try { std.sys.Fs.write_atomic(log_path, empty_bytes.view_of())? } catch {
+        e => fail OpError { message: "Failed to create privileged log file: ${io_err_msg(e)}" }
+    }
+    defer {
+        let _ = try { std.sys.Fs.remove(log_path)? } catch { _ => () }
+    }
+
+    let wrapped = "export PATH=${shell_escape(DEFAULT_PATH)}; { $command; } > ${shell_escape(log_path)} 2>&1"
+    let script = "do shell script \"${applescript_escape(wrapped)}\" with administrator privileges"
+
+    let cmd = std.sys.command("/usr/bin/osascript")
+    std.sys.arg(mut cmd, "-e")
+    std.sys.arg(mut cmd, script)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .Capture
+        own_group: false
+        reset_sigpipe: true
+        detached: false
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+        e => fail OpError { message: "Failed to invoke osascript: ${io_err_msg(e)}" }
+    }
+
+    let offset = 0u64
+    let pending = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
+
+    loop {
+        let _ = try { child.read_stderr_within(mut err_buf, 0u64)? } catch { _ => 0u64 }
+        // Tail new bytes from the privileged command's log file
+        let raw = try { std.sys.Fs.read(log_path)? } catch { _ => [] }
+        if raw.len() > offset {
+            pending.push_bytes(raw.view_of()[offset..raw.len()])
+            offset = raw.len()
+            flush_lines(mut pending, log, false)
+        }
+        let exited = try { child.wait_within(150000000u64)? } catch { _ => .None }
+        if exited is .Some(_) { break }
+    }
+
+    // Drain any remaining log output and stderr
+    let raw_final = try { std.sys.Fs.read(log_path)? } catch { _ => [] }
+    if raw_final.len() > offset {
+        pending.push_bytes(raw_final.view_of()[offset..raw_final.len()])
+    }
+    flush_lines(mut pending, log, true)
+
+    let out = try { child.close()? } catch {
+        e => fail OpError { message: "Failed waiting for administrator prompt: ${io_err_msg(e)}" }
+    }
+    let code = exit_code_u8(out.status)
+    if code != 0u8 {
+        let err_extra = std.text.from_utf8_lossy(err_buf.view_of())
+        let combined = "$err_extra${out.stderr}".trim()
+        if combined.contains("-128") || ascii_lower(combined).contains("user canceled") {
+            fail OpError { message: "Operation canceled at Touch ID / administrator prompt." }
+        }
+        let detail = if combined.is_empty() { "exit code $code" } else { combined }
+        fail OpError { message: "Administrator command failed: $detail" }
+    }
+}

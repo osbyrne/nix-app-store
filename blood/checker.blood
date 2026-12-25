@@ -1,0 +1,325 @@
+namespace nix_app_store
+
+pub fn cache_dir_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), "Library/Caches/NixAppStore")
+}
+
+pub fn cache_file_path() -> str needs { std.sys.Env } {
+    std.path.join(cache_dir_path(), "last-check.json")
+}
+
+pub fn load_cached_check_result() -> Option<CheckResult> needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(cache_file_path())? } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let decoded = try { decode_check_result_json(text)? } catch { _ => return .None }
+    .Some(decoded)
+}
+
+pub fn save_cached_check_result(result: CheckResult) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(cache_dir_path())? } catch { _ => return }
+    let text = encode_check_result_json(result)
+    let bytes = std.bytes.of_str(text)
+    let _ = try { std.sys.Fs.write_atomic(cache_file_path(), bytes.view_of())? } catch { _ => () }
+}
+
+pub fn search_nixpkgs(
+    query: str,
+    config: AppConfig,
+    limit: u64,
+) -> Vec<CatalogApp> needs { std.sys.Env, std.sys.Process } fails { OpError } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() { return [] }
+    let extra_env: Vec<(str, str)> = if config.allow_unfree { [("NIXPKGS_ALLOW_UNFREE", "1")] } else { [] }
+    let res = run_capturing(
+        config.nix_bin,
+        ["--extra-experimental-features", "nix-command flakes", "search", "--json", "github:NixOS/nixpkgs/nixpkgs-unstable", trimmed.clone()],
+        "",
+        extra_env,
+    )?
+    if res.exit_code != 0u8 {
+        fail OpError { message: "nix search failed: ${res.stderr.trim()}" }
+    }
+    try { parse_nix_search_json(res.stdout, trimmed, limit)? } catch {
+        _ => fail OpError { message: "Failed to parse nix search JSON output." }
+    }
+}
+
+pub fn discover_installed_gui_app_bundles() -> Map<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let home = home_dir()
+    let app_dirs = [
+        "/Applications/Nix Apps",
+        std.path.join(user_profile_path(), "Applications"),
+        std.path.join(home, "Applications/Home Manager Apps"),
+    ]
+    let bundles: Map<str, str> = Map.new()
+    for dir in app_dirs {
+        let entries = try { std.sys.Fs.list(dir)? } catch { _ => continue }
+        for ent in entries {
+            if !ent.name.ends_with(".app") { continue }
+            let full_path = std.path.join(dir, ent.name)
+            let resolved = try { std.sys.Fs.read_link(full_path)? } catch { _ => full_path.clone() }
+            for comp in resolved.split("/") {
+                if comp.len() > 33 && comp.byte(32) == 45u8 {
+                    let drv_name = comp[33..comp.len()].clone()
+                    let (stripped, ver) = parse_drv_name_fallback(drv_name)
+                    if !ver.is_empty() && !stripped.is_empty() {
+                        bundles.insert(stripped.clone(), full_path.clone())
+                        bundles.insert(ascii_lower(stripped), full_path.clone())
+                    }
+                    bundles.insert(drv_name.clone(), full_path.clone())
+                    bundles.insert(ascii_lower(drv_name), full_path.clone())
+                    break
+                }
+            }
+            if ent.name.len() > 4 {
+                let display = ascii_lower(ent.name[0..ent.name.len() - 4].clone())
+                bundles.insert(display, full_path)
+            }
+        }
+    }
+    bundles
+}
+
+struct RawNixPkg {
+    pname: str
+    version: str
+    source: str
+}
+
+const EVAL_PACKAGES_EXPR: str = "cfg:\nlet\n  extract = source: pkgsList:\n    builtins.filter (x: x != null) (map (p:\n      if builtins.isAttrs p && (p ? pname || p ? name) then\n        let\n          parsed = builtins.parseDrvName (p.name or (p.pname or \"unknown\"));\n        in {\n          pname = p.pname or parsed.name;\n          version = p.version or parsed.version;\n          inherit source;\n        }\n      else null\n    ) pkgsList);\n  sysPkgs = extract \"system\" (cfg.environment.systemPackages or []);\n  hmUsers = cfg.home-manager.users or {};\n  hmPkgs = builtins.concatLists (map (u: extract \"home\" (u.home.packages or [])) (builtins.attrValues hmUsers));\nin sysPkgs ++ hmPkgs"
+
+fn evaluate_packages(
+    config: AppConfig,
+    flake_dir: str,
+    log: LogTarget,
+) -> Vec<RawNixPkg> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let attr = "path:$flake_dir#darwinConfigurations.${config.host_name}.config"
+    let res = run_capturing(
+        config.nix_bin,
+        ["eval", "--json", attr, "--apply", EVAL_PACKAGES_EXPR],
+        flake_dir,
+        [],
+    )?
+    if !res.stderr.is_empty() {
+        for line in res.stderr.lines() {
+            emit_log(log, line)
+        }
+    }
+    if res.exit_code != 0u8 {
+        fail OpError { message: "nix eval failed (exit ${res.exit_code}): ${res.stderr.trim()}" }
+    }
+    let root = try { std.json.Value.parse(res.stdout)? } catch {
+        _ => fail OpError { message: "Failed to decode nix eval JSON output." }
+    }
+    let out: Vec<RawNixPkg> = []
+    if root is .List { items } {
+        for i in 0..items.len() {
+            let it = items.get(i)
+            out.push(RawNixPkg {
+                pname: jstr(it, "pname")
+                version: jstr(it, "version")
+                source: jstr(it, "source")
+            })
+        }
+    }
+    out
+}
+
+fn copy_tree_filtered(src_dir: str, dst_dir: str, is_root: bool) needs { std.sys.Fs } fails { OpError } {
+    try { std.sys.Fs.make_dir_all(dst_dir)? } catch {
+        e => fail OpError { message: "Failed to create $dst_dir: ${io_err_msg(e)}" }
+    }
+    let entries = try { std.sys.Fs.list(src_dir)? } catch {
+        e => fail OpError { message: "Failed to list $src_dir: ${io_err_msg(e)}" }
+    }
+    for ent in entries {
+        if is_root && (ent.name == ".git" || ent.name == "result" || ent.name.starts_with("result-")) {
+            continue
+        }
+        let from_p = std.path.join(src_dir, ent.name)
+        let to_p = std.path.join(dst_dir, ent.name)
+        match ent.kind {
+            .Dir => copy_tree_filtered(from_p, to_p, false)?
+            .Symlink => {
+                let target = try { std.sys.Fs.read_link(from_p)? } catch { _ => continue }
+                let _ = try { std.sys.Fs.symlink(target, to_p)? } catch { _ => () }
+            }
+            .File => {
+                let _ = try { std.sys.Fs.copy_file_with(from_p, to_p, std.sys.CopyOptions {})? } catch {
+                    e => fail OpError { message: "Failed to copy $from_p: ${io_err_msg(e)}" }
+                }
+            }
+            .Other => {}
+        }
+    }
+}
+
+fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<StoreAppEntry> {
+    let lowered = ascii_lower(pname)
+    for entry in manifest.apps {
+        if !entry.attr.is_empty() {
+            let parts = entry.attr.split(".")
+            let leaf = ascii_lower(if parts.is_empty() { entry.attr } else { parts[parts.len() - 1] })
+            if leaf == lowered || ascii_lower(entry.attr) == lowered {
+                return .Some(entry.clone())
+            }
+            let stripped = leaf.replace("-bin", "").replace("-desktop", "")
+            if stripped == lowered {
+                return .Some(entry.clone())
+            }
+        }
+        if !entry.output_attr.is_empty() && ascii_lower(entry.output_attr) == lowered {
+            return .Some(entry.clone())
+        }
+        if ascii_lower(entry.name) == lowered {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+fn check_all_external_sources(
+    config: AppConfig,
+    log: LogTarget,
+) -> Vec<ExternalSourceCheckResult> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let catalog = load_external_sources(config.flake_path)
+    let results: Vec<ExternalSourceCheckResult> = []
+    for src in catalog.sources {
+        let one = try { check_external_source(config, src, log)? } catch {
+            err => {
+                emit_log(log, "External source ${src.name} failed: ${err.message}")
+                ExternalSourceCheckResult {
+                    checked_at: now_iso8601()
+                    source_id: src.id.clone()
+                    source_name: src.name.clone()
+                    packages: []
+                    error_message: err.message
+                }
+            }
+        }
+        results.push(move one)
+    }
+    results
+}
+
+pub fn check_for_updates(
+    config: AppConfig,
+    log: LogTarget,
+) -> CheckResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if !file_exists(config_flake_file(config)) {
+        emit_log(log, "No store flake.nix found at ${config.flake_path}; checking external sources only.")
+        let ext = check_all_external_sources(config, log)
+        let res = CheckResult {
+            checked_at: now_iso8601()
+            items: []
+            flake_lock_changed: false
+            external_sources: ext
+        }
+        save_cached_check_result(res)
+        return res
+    }
+
+    let stamp = std.time.wall_ns()
+    let pid = std.sys.Process.pid()
+    let temp_dir = std.path.join(cache_dir_path(), "check-$pid-$stamp")
+    try { std.sys.Fs.make_dir_all(temp_dir)? } catch {
+        e => fail OpError { message: "Failed to create temp directory: ${io_err_msg(e)}" }
+    }
+    defer {
+        let _ = try { std.sys.Fs.remove_tree(temp_dir)? } catch { _ => () }
+    }
+
+    emit_log(log, "Preparing isolated copy of flake in $temp_dir...")
+    copy_tree_filtered(config.flake_path, temp_dir, true)?
+
+    let lock_path = std.path.join(temp_dir, "flake.lock")
+    let orig_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
+
+    emit_log(log, "Evaluating currently locked packages for #${config.host_name}...")
+    let current_pkgs = evaluate_packages(config, temp_dir, log)?
+
+    emit_log(log, "Running nix flake update in temporary directory...")
+    let code = run_streaming(
+        config.nix_bin,
+        ["flake", "update", "--flake", "path:$temp_dir"],
+        temp_dir,
+        [],
+        log,
+    )?
+    if code != 0u8 {
+        fail OpError { message: "nix flake update failed with exit code $code" }
+    }
+
+    let updated_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
+    let lock_changed = orig_lock != updated_lock
+
+    let updated_pkgs = if lock_changed {
+        emit_log(log, "flake.lock changed; evaluating available package versions...")
+        evaluate_packages(config, temp_dir, log)?
+    } else {
+        emit_log(log, "flake.lock is already up to date.")
+        current_pkgs.clone()
+    }
+
+    let installed_bundles = discover_installed_gui_app_bundles()
+    let manifest = load_manifest(config.flake_path)
+
+    let updated_by_key: Map<str, str> = Map.new()
+    for pkg in updated_pkgs {
+        let key = "${pkg.source}:${pkg.pname}"
+        if updated_by_key.get_view(key).is_none() {
+            updated_by_key.insert(key, pkg.version.clone())
+        }
+    }
+
+    let seen: Set<str> = Set.new()
+    let items: Vec<AppUpdateItem> = []
+    for pkg in current_pkgs {
+        let key = "${pkg.source}:${pkg.pname}"
+        if seen.contains(key) { continue }
+        seen.insert(key.clone())
+
+        let available = updated_by_key.get_cloned(key) ?? pkg.version.clone()
+        let bundle_path = installed_bundles.get_cloned(pkg.pname)
+            ?? installed_bundles.get_cloned(ascii_lower(pkg.pname))
+            ?? ""
+        let is_gui = !bundle_path.is_empty()
+
+        let matched = match_manifest_entry(pkg.pname, manifest)
+        let entry_id = if matched is .Some(e) { e.id.clone() } else { "" }
+        let input_name = if matched is .Some(e) {
+            if e.kind == .Flake { e.input_name.clone() } else { "nixpkgs" }
+        } else { "" }
+
+        items.push(AppUpdateItem {
+            pname: pkg.pname.clone()
+            current_version: pkg.version.clone()
+            available_version: available
+            source: pkg.source.clone()
+            is_gui_app: is_gui
+            app_bundle_path: bundle_path
+            manifest_entry_id: entry_id
+            flake_input_name: input_name
+        })
+    }
+
+    items.sort_by { lhs, rhs =>
+        let lu = item_has_update(lhs)
+        let ru = item_has_update(rhs)
+        if lu != ru { return if lu { Ordering.Less } else { Ordering.Greater } }
+        if lhs.is_gui_app != rhs.is_gui_app { return if lhs.is_gui_app { Ordering.Less } else { Ordering.Greater } }
+        cmp_ascii_case_insensitive(lhs.pname, rhs.pname)
+    }
+
+    let external_results = check_all_external_sources(config, log)
+    let result = CheckResult {
+        checked_at: now_iso8601()
+        items
+        flake_lock_changed: lock_changed
+        external_sources: external_results
+    }
+    save_cached_check_result(result)
+    result
+}

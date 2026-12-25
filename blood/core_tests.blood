@@ -1,0 +1,411 @@
+namespace nix_app_store
+
+// =========================================================================
+// URLSchemeHandler Tests
+// =========================================================================
+
+test "parse nixpkgs query URL" {
+    let link = parse_deep_link("nix-app-store://install?pkg=raycast&name=Raycast")?
+    if link is .Install { request } {
+        assert request.kind == .Nixpkgs
+        assert request.nixpkgs_attr == "raycast"
+        assert request.display_name == "Raycast"
+        assert !request_is_third_party_flake(request)
+    } else {
+        assert false
+    }
+}
+
+test "parse nixpkgs shorthand path URL" {
+    let link = parse_deep_link("nix-app-store://install/zed-editor")?
+    if link is .Install { request } {
+        assert request.kind == .Nixpkgs
+        assert request.nixpkgs_attr == "zed-editor"
+        assert request.display_name == "Zed Editor"
+    } else {
+        assert false
+    }
+}
+
+test "parse flake URL with unencoded fragment and trailing query" {
+    let link = parse_deep_link("nix-app-store://install?flake=github:osbyrne/my-app#desktop&name=My%20App")?
+    if link is .Install { request } {
+        assert request.kind == .Flake
+        assert request.flake_url == "github:osbyrne/my-app"
+        assert request.output_attr == "desktop"
+        assert request.display_name == "My App"
+        assert request_is_third_party_flake(request)
+    } else {
+        assert false
+    }
+}
+
+test "parse flake URL with percent-encoded fragment" {
+    let link = parse_deep_link("nix-app-store://install?flake=github:osbyrne/my-app%23desktop&name=My%20App")?
+    if link is .Install { request } {
+        assert request.kind == .Flake
+        assert request.flake_url == "github:osbyrne/my-app"
+        assert request.output_attr == "desktop"
+        assert request.display_name == "My App"
+    } else {
+        assert false
+    }
+}
+
+test "parse flake URL with pkg query param" {
+    let link = parse_deep_link("nix-app-store://install?flake=github:acme/widget&pkg=widget-mac")?
+    if link is .Install { request } {
+        assert request.kind == .Flake
+        assert request.flake_url == "github:acme/widget"
+        assert request.output_attr == "widget-mac"
+        assert request.display_name == "Widget Mac"
+    } else {
+        assert false
+    }
+}
+
+test "parse navigation deep links" {
+    assert parse_deep_link("nix-app-store://updates")? == .OpenUpdates
+    assert parse_deep_link("nix-app-store://installed")? == .OpenInstalled
+    assert parse_deep_link("nix-app-store://setup")? == .OpenSetup
+    assert parse_deep_link("nix-app-store://search?q=ghostty")? == .Search { query: "ghostty" }
+}
+
+test "rejects unsafe URLs and injection" {
+    let bad_urls = [
+        "https://example.com/install?pkg=raycast",
+        "nix-app-store://install?pkg=raycast;rm+-rf+/",
+        "nix-app-store://install?pkg=../etc/passwd",
+        "nix-app-store://install?flake=path:/etc/shadow",
+        "nix-app-store://install?flake=github:owner/repo$(whoami)",
+        "nix-app-store://install?flake=github:onlyonepart",
+        "nix-app-store://unknown",
+    ]
+    for raw in bad_urls {
+        let rejected = try {
+            let _ = parse_deep_link(raw)?
+            false
+        } catch {
+            _ => true
+        }
+        assert rejected
+    }
+}
+
+// =========================================================================
+// Manifest, Rollback & Flake Generator Tests
+// =========================================================================
+
+test "managed apps preserve separate system flake" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-sys-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        let cfg = AppConfig { flake_path: dir.clone(), host_name: "water" }
+        initialize_store_flake(cfg, true, .Silent)?
+        let sys = std.path.join(dir, "system.nix")
+        assert !uses_user_applications(cfg, sys)
+
+        std.sys.Fs.symlink(config_flake_file(cfg), sys)?
+        assert !uses_user_applications(cfg, sys)
+
+        std.sys.Fs.remove(sys)?
+        let empty_obj = std.bytes.of_str("{}")
+        std.sys.Fs.write_atomic(sys, empty_obj.view_of())?
+        assert uses_user_applications(cfg, sys)
+
+        std.sys.Fs.write_atomic(config_flake_file(cfg), empty_obj.view_of())?
+        assert !uses_user_applications(cfg, sys)
+    }
+}
+
+test "rollback removes newly created flake.lock" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-rb-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        let snap = take_manifest_snapshot(dir)?
+        let lock = lock_file_for(dir)
+        let new_bytes = std.bytes.of_str("new")
+        std.sys.Fs.write_atomic(lock, new_bytes.view_of())?
+        restore_manifest_snapshot(dir, snap)
+        assert !file_exists(lock)
+    }
+}
+
+test "manifest add, duplicate rejection, rollback and remove" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-man-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let req1 = InstallRequest { display_name: "Raycast", kind: .Nixpkgs, nixpkgs_attr: "raycast" }
+        let (m1, e1) = add_manifest_app(dir, req1)?
+        assert m1.apps.len() == 1
+        assert e1.id == "nixpkgs:raycast"
+
+        let dup_rejected = try {
+            let _ = add_manifest_app(dir, req1)?
+            false
+        } catch {
+            ManifestError.AlreadyInstalled { .. } => true
+            _ => false
+        }
+        assert dup_rejected
+
+        let lock = lock_file_for(dir)
+        let orig_bytes = std.bytes.of_str("original")
+        std.sys.Fs.write_atomic(lock, orig_bytes.view_of())?
+        let snap = take_manifest_snapshot(dir)?
+        let chg_bytes = std.bytes.of_str("changed")
+        std.sys.Fs.write_atomic(lock, chg_bytes.view_of())?
+
+        let req2 = InstallRequest {
+            display_name: "My Tool"
+            kind: .Flake
+            flake_url: "github:osbyrne/my-tool"
+            output_attr: "default"
+        }
+        let (m2, e2) = add_manifest_app(dir, req2)?
+        assert m2.apps.len() == 2
+        assert e2.input_name == "app_osbyrne_my_tool"
+
+        restore_manifest_snapshot(dir, snap)
+        assert std.sys.Fs.read_text(lock)? == "original"
+        let restored = load_manifest(dir)
+        assert restored.apps.len() == 1
+        assert restored.apps[0].id == "nixpkgs:raycast"
+
+        let (m3, removed) = remove_manifest_app(dir, "nixpkgs:raycast")?
+        assert removed.name == "Raycast"
+        assert m3.apps.is_empty()
+    }
+}
+
+test "flake generator produces Determinate-compatible valid Nix" {
+    provide { std.sys.Host } {
+        let manifest = StoreManifest {
+            apps: [
+                StoreAppEntry { id: "nixpkgs:raycast", name: "Raycast", kind: .Nixpkgs, attr: "raycast" },
+                StoreAppEntry {
+                    id: "flake:github:osbyrne/cool-app#default"
+                    name: "Cool App"
+                    kind: .Flake
+                    flake_url: "github:osbyrne/cool-app"
+                    output_attr: "default"
+                    input_name: "app_osbyrne_cool_app"
+                },
+            ]
+        }
+        let params = StoreFlakeParameters {
+            host_name: "macbook"
+            username: "alice"
+            architecture: "aarch64-darwin"
+            allow_unfree: true
+            use_determinate_nix: true
+        }
+        let flake = generate_flake_nix(manifest, params)
+        assert flake.contains(MANAGED_HEADER_MARKER)
+        assert flake.contains("nix.enable = false;")
+        assert flake.contains("nixpkgs.config.allowUnfree = true;")
+        assert flake.contains("app_osbyrne_cool_app.url = \"github:osbyrne/cool-app\";")
+        assert flake.contains("darwinConfigurations.\"macbook\"")
+        assert flake.contains("system.primaryUser = \"alice\";")
+
+        let nix_inst = "/nix/var/nix/profiles/default/bin/nix-instantiate"
+        if is_executable_file(nix_inst) {
+            let tmp = std.r#test.TempDir.with_prefix("nix-app-store-flk-")?
+            let flk_path = std.path.join(tmp.path(), "flake.nix")
+            defer { let _ = try { tmp.close()? } catch { _ => () } }
+            let flk_bytes = std.bytes.of_str(flake)
+            std.sys.Fs.write_atomic(flk_path, flk_bytes.view_of())?
+            let res = run_capturing(nix_inst, ["--parse", flk_path], "", [])?
+            assert res.exit_code == 0u8
+        }
+    }
+}
+
+test "flake binary output selection prefers default-bin for default" {
+    provide { std.sys.Host } {
+        let nix_inst = "/nix/var/nix/profiles/default/bin/nix-instantiate"
+        if !is_executable_file(nix_inst) { return }
+
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-bin-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        let pairs = [("binary", "default"), ("legacy", "default"), ("named", "custom")]
+        for pair in pairs {
+            let (name, output) = pair
+            let _ = add_manifest_app(dir, InstallRequest {
+                display_name: name.clone()
+                kind: .Flake
+                flake_url: "github:example/$name"
+                output_attr: output.clone()
+            })?
+        }
+        let flake = generate_flake_nix(
+            read_manifest(dir)?,
+            StoreFlakeParameters { host_name: "test", username: "test", architecture: "aarch64-darwin" },
+        )
+        let flk_path = flake_file_for(dir)
+        let flk_bytes = std.bytes.of_str(flake)
+        std.sys.Fs.write_atomic(flk_path, flk_bytes.view_of())?
+
+        let expr = "let\n  result = (import $flk_path).outputs {\n    self = {}; nixpkgs = {};\n    nix-darwin.lib.darwinSystem = args: (builtins.head args.modules) { pkgs = {}; lib = {}; };\n    app_example_binary.packages.aarch64-darwin = { default-bin = \"binary\"; default = throw \"compiled\"; };\n    app_example_legacy.packages.aarch64-darwin.default = \"legacy\";\n    app_example_named.packages.aarch64-darwin = { default-bin = throw \"wrong\"; custom = \"custom\"; };\n  };\nin result.darwinConfigurations.test.environment.systemPackages"
+        let res = run_capturing(nix_inst, ["--eval", "--strict", "--json", "--expr", expr], "", [])?
+        assert res.exit_code == 0u8
+        let parsed = std.json.Value.parse(res.stdout)?
+        let vals: Vec<str> = []
+        if parsed is .List { items } {
+            for i in 0..items.len() {
+                if items.get(i) is .Str { value } { vals.push(value.clone()) }
+            }
+        }
+        vals.sort()
+        assert vals.len() == 3
+        assert vals[0] == "binary"
+        assert vals[1] == "custom"
+        assert vals[2] == "legacy"
+    }
+}
+
+// =========================================================================
+// External Source Tracking & Catalog Search Tests
+// =========================================================================
+
+test "external source persistence and removal" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-ext-")?
+        let dir = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+        assert load_external_sources(dir).sources.is_empty()
+
+        let src = ExternalPackageSource {
+            id: "water-tools"
+            name: "Water Tools"
+            kind: .NixBuild
+            source_path: "/Users/osbyrne/code/osbyrne/dotfiles/nix/hosts/water/mac/default.nix"
+            package_attr: "paths"
+            profile_path: "~/.local/share/water-tools"
+            added_at: "2026-12-24T00:00:00Z"
+        }
+        let _ = add_external_source(dir, src)?
+
+        let reloaded = load_external_sources(dir)
+        assert reloaded.sources.len() == 1
+        assert reloaded.sources[0].name == "Water Tools"
+        assert reloaded.sources[0].kind == .NixBuild
+        assert external_source_summary(reloaded.sources[0]) == "/Users/osbyrne/code/osbyrne/dotfiles/nix/hosts/water/mac/default.nix → paths"
+
+        let after = remove_external_source(dir, "water-tools")?
+        assert after.sources.is_empty()
+    }
+}
+
+test "external source store name parsing and match keys" {
+    let parsed = parse_store_path("/nix/store/3drk5mncqnwkxyph51axxyd3fbalzjx8-opencode-2.5.0/bin/opencode")
+    if parsed is .Some((pname, ver)) {
+        assert pname == "opencode"
+        assert ver == "2.5.0"
+    } else {
+        assert false
+    }
+    let keys = external_match_keys("ffmpeg-full-bin")
+    assert keys.len() == 2
+    assert keys[0] == "ffmpeg-full-bin"
+    assert keys[1] == "ffmpeg-full"
+}
+
+test "check result decodes legacy cache without externalSources" {
+    let json = "{\"checkedAt\":\"2026-12-24T00:00:00Z\",\"items\":[],\"flakeLockChanged\":false}"
+    let res = decode_check_result_json(json)?
+    assert res.external_sources.is_empty()
+    assert !check_has_any_update(res)
+}
+
+test "external check result update detection" {
+    let res = ExternalSourceCheckResult {
+        source_id: "water-tools"
+        source_name: "Water Tools"
+        packages: [
+            ExternalSourcePackage {
+                source_id: "water-tools", source_name: "Water Tools"
+                pname: "opencode", current_version: "2.5.0", available_version: "2.5.1", is_installed: true
+            },
+            ExternalSourcePackage {
+                source_id: "water-tools", source_name: "Water Tools"
+                pname: "git", current_version: "2.56.1", available_version: "2.56.1", is_installed: true
+            },
+            ExternalSourcePackage {
+                source_id: "water-tools", source_name: "Water Tools"
+                pname: "new-package", current_version: "", available_version: "1.0", is_installed: false
+            },
+        ]
+    }
+    let upds = external_check_updates(res)
+    assert upds.len() == 1
+    assert upds[0].pname == "opencode"
+    assert external_check_has_update(res)
+}
+
+test "parse nix search JSON sorts exact match before nested sub-attrs" {
+    let sample = "{\n  \"legacyPackages.aarch64-darwin.ghostty\": {\n    \"pname\": \"ghostty\",\n    \"version\": \"1.1.0\",\n    \"description\": \"Fast, native, feature-rich terminal emulator\"\n  },\n  \"legacyPackages.aarch64-darwin.python312Packages.ghostty-helper\": {\n    \"pname\": \"ghostty-helper\",\n    \"version\": \"0.1.0\",\n    \"description\": \"Helper\"\n  }\n}"
+    let results = parse_nix_search_json(sample, "ghostty", 40u64)?
+    assert results.len() == 2
+    assert results[0].attr == "ghostty"
+    assert results[0].version == "1.1.0"
+}
+
+test "store update channels stay separate" {
+    let gh_upd = parse_store_update_json("{\"channel\":\"github\",\"current\":\"1.0.0\",\"available\":\"1.1.0\"}")?
+    assert gh_upd.channel == .Github
+    assert gh_upd.action == .Restart { version: "1.1.0" }
+
+    let gh_none = parse_store_update_json("{\"channel\":\"github\",\"current\":\"1.0.0\",\"available\":null}")?
+    assert gh_none.action == .None
+
+    let nix_upd = parse_store_update_json("{\"channel\":\"nix\",\"current\":\"1.0.0\",\"managed\":true,\"input\":\"store\"}")?
+    assert nix_upd.channel == .Nix
+    assert nix_upd.action == .UpdateInput { input: "store" }
+
+    let nix_unmanaged = parse_store_update_json("{\"channel\":\"nix\",\"current\":\"1.0.0\",\"managed\":false,\"input\":\"store\",\"available\":\"1.1.0\"}")?
+    assert nix_unmanaged.action == .None
+
+    let rejected = try {
+        let _ = parse_store_update_json("{\"channel\":\"unknown\",\"current\":\"1.0.0\"}")?
+        false
+    } catch {
+        _ => true
+    }
+    assert rejected
+}
+
+test "background notification formats updated package previews" {
+    let res = CheckResult {
+        checked_at: "2026-12-25T00:00:00Z"
+        items: [
+            AppUpdateItem { pname: "raycast", current_version: "1.80.0", available_version: "1.81.0", source: "system", is_gui_app: true },
+            AppUpdateItem { pname: "ghostty", current_version: "1.0.0", available_version: "1.1.0", source: "system", is_gui_app: true },
+        ]
+        flake_lock_changed: true
+        external_sources: [
+            ExternalSourceCheckResult {
+                source_id: "water-tools", source_name: "Water Tools"
+                packages: [
+                    ExternalSourcePackage {
+                        source_id: "water-tools", source_name: "Water Tools"
+                        pname: "opencode", current_version: "2.5.0", available_version: "2.5.1", is_installed: true
+                    },
+                ]
+            },
+        ]
+    }
+    let (title, body) = format_updates_notification(res)
+    assert title == "3 Nix App Store updates available"
+    assert body == "raycast (1.80.0 -> 1.81.0), ghostty (1.0.0 -> 1.1.0), opencode (2.5.0 -> 2.5.1)"
+
+    let lock_only = CheckResult { checked_at: "2026-12-25T00:00:00Z", flake_lock_changed: true }
+    let (lt, lb) = format_updates_notification(lock_only)
+    assert lt == "Nix App Store update available"
+    assert lb.contains("Flake inputs")
+}

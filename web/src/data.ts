@@ -267,6 +267,12 @@ export function extractLatestDmgRelease(payload: unknown): LatestDmgRelease {
     assets.find(
       (asset) =>
         typeof asset.name === "string" &&
+        asset.name.endsWith("-macos-arm64.dmg") &&
+        typeof asset.browser_download_url === "string",
+    ) ??
+    assets.find(
+      (asset) =>
+        typeof asset.name === "string" &&
         asset.name.endsWith("-universal.dmg") &&
         typeof asset.browser_download_url === "string",
     ) ??
