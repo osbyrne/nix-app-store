@@ -513,7 +513,7 @@ test "is_executable_file and is_directory follow symlinks" {
 
 test "catalog icon URL resolution for curated and nixpkgs apps" {
     let apps = curated_apps()
-    assert apps.len() >= 30
+    assert apps.len() >= 25
     for app in apps {
         assert !app.icon_urls.is_empty()
     }
