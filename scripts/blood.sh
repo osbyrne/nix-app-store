@@ -38,6 +38,8 @@ export PATH="$(dirname "$blood_bin"):/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export BLOOD_CC=/usr/bin/clang
 export SDKROOT=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 
+(cd "$root/blood" && "$blood_bin" pkg fetch)
+
 case "${1:-run}" in
   test)
     cd "$root/blood"
