@@ -7,3 +7,5 @@ build/
 dist/
 target/
 blood/.blood/
+__pycache__/
+*.py[cod]
