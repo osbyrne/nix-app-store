@@ -40,8 +40,12 @@ jobs:
 
       - name: Run Blood core unit tests on Linux
         run: |
-          BLOOD_BIN="$(nix build --no-link --print-out-paths .#blood)/bin/blood"
-          (cd blood && "$BLOOD_BIN" check && "$BLOOD_BIN" test)
+          nix develop --command bash -euo pipefail -c '
+            export BLOOD_CC="$(command -v clang)"
+            cd blood
+            blood check
+            blood test
+          '
 
       - name: Run Linux GTK4 client + NDJSON worker integration tests
         run: |
@@ -51,4 +55,11 @@ jobs:
       - name: Smoke test GTK4 + libadwaita imports in Nix wrapper
         run: |
           python3 -m py_compile linux/nix-app-store-gtk linux/nix_app_store_gtk/*.py
-          head -n 20 result/bin/nix-app-store
+          ./result/bin/nix-app-store --version
+          nix develop --command python3 -c '
+          import gi
+          gi.require_version("Gtk", "4.0")
+          gi.require_version("Adw", "1")
+          from gi.repository import Gtk, Adw
+          print("GTK:", Gtk.get_major_version(), Gtk.get_minor_version(), "Adw:", Adw.get_major_version(), Adw.get_minor_version())
+          '
