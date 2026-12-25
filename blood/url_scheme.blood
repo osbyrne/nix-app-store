@@ -271,6 +271,11 @@ pub fn parse_deep_link(raw_url: str) -> StoreDeepLink fails { UrlSchemeError } {
     }
 
     let raw_flake = query_value(pairs, "flake")
+    let q_gh = query_value(pairs, "github")
+    let q_repo = query_value(pairs, "repo")
+    let raw_github = if !q_gh.is_empty() { q_gh } else { q_repo }
+    let raw_asset = query_value(pairs, "asset")
+    let raw_sha256 = query_value(pairs, "sha256")
     let q_pkg = query_value(pairs, "pkg")
     let q_package = query_value(pairs, "package")
     let q_attr = query_value(pairs, "attr")
@@ -279,6 +284,36 @@ pub fn parse_deep_link(raw_url: str) -> StoreDeepLink fails { UrlSchemeError } {
     let q_desc = query_value(pairs, "description")
     let raw_desc = if !q_desc.is_empty() { q_desc } else { query_value(pairs, "desc") }
     let path_pkg = percent_decode(raw_path).trim_bytes { b => b == 47u8 }.trim()
+
+    if !raw_github.is_empty() {
+        let repo = normalize_github_repo(raw_github)
+        if repo.is_empty() {
+            fail .InvalidFlakeUrl { url: "Invalid GitHub repository '$raw_github'. Expected owner/repo." }
+        }
+        let validated_sha = ""
+        if !raw_sha256.is_empty() {
+            validated_sha = normalize_sha256_hex(raw_sha256)
+            if validated_sha.is_empty() {
+                fail .InvalidFlakeUrl { url: "Invalid sha256 parameter: expected 64 hex characters." }
+            }
+        }
+        let display_name = if !raw_name.is_empty() {
+            sanitize_display_name(raw_name)
+        } else {
+            sanitize_display_name(infer_display_name("github:$repo", ""))
+        }
+        return .Install {
+            request: InstallRequest {
+                display_name
+                kind: .GithubRelease
+                github_repo: repo
+                asset_name: raw_asset
+                asset_sha256: validated_sha
+                description: raw_desc
+                source_url: trimmed_url
+            }
+        }
+    }
 
     if !raw_flake.is_empty() {
         let (flake_base, frag_attr) = split_flake_reference(raw_flake, effective_fragment)
@@ -348,6 +383,16 @@ pub fn build_flake_install_url(flake: str, pkg: str, name: str) -> str {
     if !pkg.is_empty() && pkg != "default" {
         url.push("&pkg=${percent_encode_query_value(pkg)}")
     }
+    if !name.is_empty() {
+        url.push("&name=${percent_encode_query_value(name)}")
+    }
+    url
+}
+
+pub fn build_github_install_url(repo: str, name: str) -> str {
+    let normalized = normalize_github_repo(repo)
+    let target = if normalized.is_empty() { repo.trim() } else { normalized }
+    let url = "nix-app-store://install?github=${percent_encode_query_value(target)}"
     if !name.is_empty() {
         url.push("&name=${percent_encode_query_value(name)}")
     }

@@ -242,7 +242,73 @@ pub fn make_manifest_entry(
                 installed_at: timestamp.clone()
             }
         }
+        .GithubRelease => {
+            let repo = normalize_github_repo(request.github_repo)
+            if repo.is_empty() {
+                fail .InvalidEntry { detail: "Missing or invalid GitHub repository." }
+            }
+            let id = "github:${ascii_lower(repo)}"
+            for app in existing_apps {
+                if app.id == id {
+                    fail .AlreadyInstalled { name: request.display_name.clone() }
+                }
+            }
+            StoreAppEntry {
+                id
+                name: request.display_name.clone()
+                kind: .GithubRelease
+                github_repo: repo
+                asset_name: request.asset_name.clone()
+                asset_sha256: request.asset_sha256.clone()
+                description: request.description.clone()
+                installed_at: timestamp.clone()
+            }
+        }
     }
+}
+
+pub fn add_manifest_github_release(
+    flake_dir: str,
+    request: InstallRequest,
+    resolved: ResolvedGithubRelease,
+) -> (StoreManifest, StoreAppEntry) needs { std.sys.Clock, std.sys.Fs } fails { ManifestError } {
+    let manifest = load_manifest(flake_dir)
+    let entry = make_manifest_entry(request, manifest.apps, now_iso8601())?
+    entry.github_repo = resolved.repo.clone()
+    entry.release_tag = resolved.tag.clone()
+    entry.release_version = resolved.version.clone()
+    entry.asset_name = resolved.asset_name.clone()
+    entry.asset_url = resolved.asset_url.clone()
+    entry.asset_sha256 = resolved.asset_sha256.clone()
+    manifest.apps.push(entry.clone())
+    manifest.apps.sort_by { a, b => cmp_ascii_case_insensitive(a.name, b.name) }
+    save_manifest(flake_dir, manifest)?
+    (manifest, entry)
+}
+
+pub fn update_manifest_github_release(
+    flake_dir: str,
+    id: str,
+    resolved: ResolvedGithubRelease,
+) -> (StoreManifest, StoreAppEntry) needs { std.sys.Fs } fails { ManifestError } {
+    let manifest = load_manifest(flake_dir)
+    let updated: Option<StoreAppEntry> = .None
+    for i in 0..manifest.apps.len() {
+        if manifest.apps[i].id == id {
+            manifest.apps[i].release_tag = resolved.tag.clone()
+            manifest.apps[i].release_version = resolved.version.clone()
+            manifest.apps[i].asset_name = resolved.asset_name.clone()
+            manifest.apps[i].asset_url = resolved.asset_url.clone()
+            manifest.apps[i].asset_sha256 = resolved.asset_sha256.clone()
+            updated = .Some(manifest.apps[i].clone())
+            break
+        }
+    }
+    let .Some(entry) = updated else {
+        fail .NotFound { id: id.clone() }
+    }
+    save_manifest(flake_dir, manifest)?
+    (manifest, entry)
 }
 
 pub fn add_manifest_app(

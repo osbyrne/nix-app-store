@@ -4,18 +4,21 @@ namespace nix_app_store
 pub enum StoreAppKind {
     Nixpkgs
     Flake
+    GithubRelease
 }
 
 pub fn store_app_kind_str(kind: StoreAppKind) -> str {
     match kind {
         .Nixpkgs => "nixpkgs"
         .Flake => "flake"
+        .GithubRelease => "githubRelease"
     }
 }
 
 pub fn parse_store_app_kind(s: str) -> Option<StoreAppKind> {
     if s == "nixpkgs" { return .Some(.Nixpkgs) }
     if s == "flake" { return .Some(.Flake) }
+    if s == "githubRelease" { return .Some(.GithubRelease) }
     .None
 }
 
@@ -28,6 +31,12 @@ pub struct StoreAppEntry {
     pub flake_url: str = ""
     pub output_attr: str = ""
     pub input_name: str = ""
+    pub github_repo: str = ""
+    pub release_tag: str = ""
+    pub release_version: str = ""
+    pub asset_name: str = ""
+    pub asset_url: str = ""
+    pub asset_sha256: str = ""
     pub description: str = ""
     pub installed_at: str = ""
 }
@@ -42,6 +51,14 @@ pub fn entry_source_summary(e: StoreAppEntry) -> str {
             let base = if e.flake_url.is_empty() { "flake" } else { e.flake_url }
             let out = if e.output_attr.is_empty() { "default" } else { e.output_attr }
             "$base#$out"
+        }
+        .GithubRelease => {
+            let repo = if e.github_repo.is_empty() { e.name } else { e.github_repo }
+            if e.release_version.is_empty() {
+                "github:$repo (Release)"
+            } else {
+                "github:$repo@${e.release_version}"
+            }
         }
     }
 }
@@ -60,6 +77,7 @@ pub fn entry_effective_package_key(e: StoreAppEntry) -> str {
                 e.name.clone()
             }
         }
+        .GithubRelease => e.name.clone()
     }
 }
 
@@ -122,6 +140,7 @@ pub struct CatalogApp {
     pub summary: str
     pub category: AppCategory
     pub symbol_name: str = "shippingbox.fill"
+    pub icon_urls: Vec<str> = []
     pub version: str = ""
     pub is_from_live_search: bool = false
 }
@@ -293,12 +312,15 @@ pub struct InstallRequest {
     pub nixpkgs_attr: str = ""
     pub flake_url: str = ""
     pub output_attr: str = ""
+    pub github_repo: str = ""
+    pub asset_name: str = ""
+    pub asset_sha256: str = ""
     pub description: str = ""
     pub source_url: str = ""
 }
 
 pub fn request_is_third_party_flake(req: InstallRequest) -> bool {
-    req.kind == .Flake
+    req.kind == .Flake || req.kind == .GithubRelease
 }
 
 pub fn request_target_summary(req: InstallRequest) -> str {
@@ -311,6 +333,7 @@ pub fn request_target_summary(req: InstallRequest) -> str {
             let out = if req.output_attr.is_empty() { "default" } else { req.output_attr }
             "${req.flake_url}#$out"
         }
+        .GithubRelease => "github:${req.github_repo} (Release)"
     }
 }
 
@@ -454,22 +477,32 @@ pub fn push_opt_str_field(mut fields: Vec<str>, key: str, val: str) {
 // Wire-compatible JSON codecs (camelCase)
 // =========================================================================
 
-pub fn encode_manifest_json(m: StoreManifest) -> str {
+pub fn encode_manifest_json_compact(m: StoreManifest) -> str {
     let app_strs: Vec<str> = []
     for e in m.apps {
         let f: Vec<str> = []
+        push_opt_str_field(mut f, "assetName", e.asset_name)
+        push_opt_str_field(mut f, "assetSha256", e.asset_sha256)
+        push_opt_str_field(mut f, "assetUrl", e.asset_url)
         push_opt_str_field(mut f, "attr", e.attr)
         push_opt_str_field(mut f, "description", e.description)
         push_opt_str_field(mut f, "flakeUrl", e.flake_url)
+        push_opt_str_field(mut f, "githubRepo", e.github_repo)
         f.push(jstr_field("id", e.id))
         push_opt_str_field(mut f, "inputName", e.input_name)
         f.push(jstr_field("installedAt", if e.installed_at.is_empty() { "2026-01-01T00:00:00Z" } else { e.installed_at }))
         f.push(jstr_field("kind", store_app_kind_str(e.kind)))
         f.push(jstr_field("name", e.name))
         push_opt_str_field(mut f, "outputAttr", e.output_attr)
+        push_opt_str_field(mut f, "releaseTag", e.release_tag)
+        push_opt_str_field(mut f, "releaseVersion", e.release_version)
         app_strs.push("{${std.text.join(f, ",")}}")
     }
-    let raw = "{\"apps\":[${std.text.join(app_strs, ",")}],\"version\":${m.version}}"
+    "{\"apps\":[${std.text.join(app_strs, ",")}],\"version\":${m.version}}"
+}
+
+pub fn encode_manifest_json(m: StoreManifest) -> str {
+    let raw = encode_manifest_json_compact(m)
     std.json.format_pretty(raw) ?? raw
 }
 
@@ -493,6 +526,12 @@ pub fn decode_manifest_json(text: str) -> StoreManifest fails { std.json.Bad } {
                     flake_url: jstr(item, "flakeUrl")
                     output_attr: jstr(item, "outputAttr")
                     input_name: jstr(item, "inputName")
+                    github_repo: jstr(item, "githubRepo")
+                    release_tag: jstr(item, "releaseTag")
+                    release_version: jstr(item, "releaseVersion")
+                    asset_name: jstr(item, "assetName")
+                    asset_url: jstr(item, "assetUrl")
+                    asset_sha256: jstr(item, "assetSha256")
                     description: jstr(item, "description")
                     installed_at: jstr(item, "installedAt")
                 })
@@ -502,7 +541,7 @@ pub fn decode_manifest_json(text: str) -> StoreManifest fails { std.json.Bad } {
     StoreManifest { version, apps }
 }
 
-pub fn encode_external_catalog_json(cat: ExternalSourceCatalog) -> str {
+pub fn encode_external_catalog_json_compact(cat: ExternalSourceCatalog) -> str {
     let items: Vec<str> = []
     for s in cat.sources {
         let f: Vec<str> = []
@@ -517,7 +556,11 @@ pub fn encode_external_catalog_json(cat: ExternalSourceCatalog) -> str {
         push_opt_str_field(mut f, "updateCommand", s.update_command)
         items.push("{${std.text.join(f, ",")}}")
     }
-    let raw = "{\"sources\":[${std.text.join(items, ",")}],\"version\":${cat.version}}"
+    "{\"sources\":[${std.text.join(items, ",")}],\"version\":${cat.version}}"
+}
+
+pub fn encode_external_catalog_json(cat: ExternalSourceCatalog) -> str {
+    let raw = encode_external_catalog_json_compact(cat)
     std.json.format_pretty(raw) ?? raw
 }
 
@@ -549,7 +592,7 @@ pub fn decode_external_catalog_json(text: str) -> ExternalSourceCatalog fails { 
     ExternalSourceCatalog { version, sources }
 }
 
-pub fn encode_check_result_json(res: CheckResult) -> str {
+pub fn encode_check_result_json_compact(res: CheckResult) -> str {
     let item_strs: Vec<str> = []
     for it in res.items {
         let f: Vec<str> = []
@@ -585,7 +628,11 @@ pub fn encode_check_result_json(res: CheckResult) -> str {
         ext_strs.push("{${std.text.join(ef, ",")}}")
     }
     let changed = if res.flake_lock_changed { "true" } else { "false" }
-    let raw = "{\"checkedAt\":${std.json.encode(res.checked_at)},\"externalSources\":[${std.text.join(ext_strs, ",")}],\"flakeLockChanged\":$changed,\"items\":[${std.text.join(item_strs, ",")}]}"
+    "{\"checkedAt\":${std.json.encode(res.checked_at)},\"externalSources\":[${std.text.join(ext_strs, ",")}],\"flakeLockChanged\":$changed,\"items\":[${std.text.join(item_strs, ",")}]}"
+}
+
+pub fn encode_check_result_json(res: CheckResult) -> str {
+    let raw = encode_check_result_json_compact(res)
     std.json.format_pretty(raw) ?? raw
 }
 

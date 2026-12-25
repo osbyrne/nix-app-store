@@ -41,19 +41,24 @@ cd "$ROOT_DIR"
 
 BUILT_APP="$ROOT_DIR/target/release/$APP_NAME.app"
 BINARY_PATH="$BUILT_APP/Contents/MacOS/$EXEC_NAME"
+CORE_PATH="$BUILT_APP/Contents/MacOS/nix-app-store-core"
 UPDATER_DYLIB="$BUILT_APP/Contents/Frameworks/libmac_app_updater.dylib"
 
 if [[ ! -f "$BINARY_PATH" ]]; then
   echo "Error: expected binary not found at $BINARY_PATH" >&2
   exit 1
 fi
+if [[ ! -f "$CORE_PATH" ]]; then
+  echo "Error: expected Blood core binary not found at $CORE_PATH" >&2
+  exit 1
+fi
 if [[ ! -f "$UPDATER_DYLIB" ]]; then
   echo "Error: expected updater library not found at $UPDATER_DYLIB (ensure cargo is installed)" >&2
   exit 1
 fi
-if otool -L "$BINARY_PATH" "$UPDATER_DYLIB" | grep -q '/nix/store/'; then
+if otool -L "$BINARY_PATH" "$CORE_PATH" "$UPDATER_DYLIB" | grep -q '/nix/store/'; then
   echo "Error: release binary links against /nix/store/:" >&2
-  otool -L "$BINARY_PATH" "$UPDATER_DYLIB" >&2
+  otool -L "$BINARY_PATH" "$CORE_PATH" "$UPDATER_DYLIB" >&2
   exit 1
 fi
 
@@ -73,10 +78,11 @@ if [[ "$IDENTITY" != "-" ]]; then
   sign_args+=(--options runtime --timestamp)
 fi
 codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/nix-app-store-core"
 codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 codesign "${sign_args[@]}" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
-file "$APP_DIR/Contents/MacOS/$EXEC_NAME"
+file "$APP_DIR/Contents/MacOS/$EXEC_NAME" "$APP_DIR/Contents/MacOS/nix-app-store-core"
 
 ZIP_PATH="$OUT_DIR/${ARTIFACT_PREFIX}-${VERSION}-macos-arm64.zip"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nix-app-store.XXXXXX")"

@@ -1,0 +1,351 @@
+import Foundation
+
+struct AppConfig: Codable, Equatable {
+    var flakePath: String = "~/.config/nix-app-store"
+    var hostName: String = "mac"
+    var nixBin: String = "/nix/var/nix/profiles/default/bin/nix"
+    var darwinRebuildBin: String = "/run/current-system/sw/bin/darwin-rebuild"
+    var allowUnfree: Bool = true
+    var updateCheckIntervalSeconds: Int = 86400
+
+    var flakeDirectoryURL: URL {
+        URL(fileURLWithPath: (flakePath as NSString).expandingTildeInPath, isDirectory: true)
+    }
+}
+
+struct EnvironmentStatus: Codable, Equatable {
+    var nixInstalled: Bool = false
+    var isDeterminateNix: Bool = false
+    var nixVersion: String = ""
+    var darwinRebuildInstalled: Bool = false
+    var flakeExists: Bool = false
+    var isManagedStoreFlake: Bool = false
+    var manifestExists: Bool = false
+    var launchAgentInstalled: Bool = false
+    var architecture: String = "aarch64-darwin"
+    var username: String = ""
+    var hostName: String = "mac"
+
+    var isReady: Bool {
+        nixInstalled && darwinRebuildInstalled && flakeExists
+    }
+}
+
+enum StoreAppKind: String, Codable, CaseIterable, Identifiable {
+    case githubRelease
+    case flake
+    case nixpkgs
+
+    var id: String { rawValue }
+}
+
+struct StoreAppEntry: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var kind: StoreAppKind
+    var attr: String?
+    var flakeUrl: String?
+    var outputAttr: String?
+    var inputName: String?
+    var githubRepo: String?
+    var releaseTag: String?
+    var releaseVersion: String?
+    var assetName: String?
+    var assetUrl: String?
+    var assetSha256: String?
+    var description: String?
+    var installedAt: String?
+
+    var sourceSummary: String {
+        switch kind {
+        case .nixpkgs:
+            return "nixpkgs#\(attr ?? name)"
+        case .flake:
+            let base = flakeUrl ?? "flake"
+            let out = (outputAttr?.isEmpty == false) ? outputAttr! : "default"
+            return "\(base)#\(out)"
+        case .githubRelease:
+            let repo = githubRepo ?? name
+            if let ver = releaseVersion, !ver.isEmpty {
+                return "github:\(repo)@\(ver)"
+            }
+            return "github:\(repo) (Release)"
+        }
+    }
+
+    var effectivePackageKey: String {
+        switch kind {
+        case .nixpkgs:
+            let a = attr ?? name
+            return a.components(separatedBy: ".").last ?? a
+        case .flake:
+            if let out = outputAttr, !out.isEmpty, out != "default" {
+                return out
+            }
+            return name
+        case .githubRelease:
+            return name
+        }
+    }
+}
+
+struct StoreManifest: Codable, Equatable {
+    var version: Int = 1
+    var apps: [StoreAppEntry] = []
+}
+
+struct CatalogApp: Codable, Identifiable, Equatable {
+    var id: String
+    var attr: String
+    var name: String
+    var summary: String
+    var category: String?
+    var symbolName: String?
+    var iconUrls: [String]?
+    var version: String?
+    var isFromLiveSearch: Bool?
+
+    var resolvedSymbol: String {
+        (symbolName?.isEmpty == false) ? symbolName! : "shippingbox.fill"
+    }
+}
+
+enum ExternalSourceKind: String, Codable, CaseIterable, Identifiable {
+    case nixBuild
+    case flake
+
+    var id: String { rawValue }
+}
+
+struct ExternalPackageSource: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var kind: ExternalSourceKind
+    var sourcePath: String
+    var outputAttr: String?
+    var packageAttr: String?
+    var profilePath: String?
+    var updateCommand: String?
+    var addedAt: String?
+
+    var sourceSummary: String {
+        switch kind {
+        case .flake:
+            let attr = (outputAttr?.isEmpty == false) ? outputAttr! : "default"
+            return "\(sourcePath)#\(attr)"
+        case .nixBuild:
+            if let pkg = packageAttr, !pkg.isEmpty {
+                return "\(sourcePath) → \(pkg)"
+            }
+            return sourcePath
+        }
+    }
+}
+
+struct ExternalSourceCatalog: Codable, Equatable {
+    var version: Int = 1
+    var sources: [ExternalPackageSource] = []
+}
+
+struct ExternalSourcePackage: Codable, Identifiable, Equatable {
+    var sourceID: String
+    var sourceName: String
+    var pname: String
+    var currentVersion: String
+    var availableVersion: String
+    var isInstalled: Bool
+
+    var id: String { "\(sourceID):\(pname)" }
+
+    var hasUpdate: Bool {
+        isInstalled && !currentVersion.isEmpty && !availableVersion.isEmpty && currentVersion != availableVersion
+    }
+}
+
+struct ExternalSourceCheckResult: Codable, Identifiable, Equatable {
+    var checkedAt: String
+    var sourceID: String
+    var sourceName: String
+    var packages: [ExternalSourcePackage]
+    var errorMessage: String?
+
+    var id: String { sourceID }
+
+    var updatesAvailable: [ExternalSourcePackage] {
+        packages.filter(\.hasUpdate)
+    }
+
+    var hasAnyUpdate: Bool {
+        !updatesAvailable.isEmpty
+    }
+}
+
+struct AppUpdateItem: Codable, Identifiable, Equatable {
+    var pname: String
+    var currentVersion: String
+    var availableVersion: String
+    var source: String
+    var isGUIApp: Bool
+    var appBundlePath: String?
+    var manifestEntryID: String?
+    var flakeInputName: String?
+
+    var id: String { "\(source):\(pname):\(manifestEntryID ?? "")" }
+
+    var hasUpdate: Bool {
+        !availableVersion.isEmpty && currentVersion != availableVersion
+    }
+}
+
+struct CheckResult: Codable, Equatable {
+    var checkedAt: String
+    var items: [AppUpdateItem]
+    var flakeLockChanged: Bool
+    var externalSources: [ExternalSourceCheckResult]
+
+    var updatesAvailable: [AppUpdateItem] {
+        items.filter(\.hasUpdate)
+    }
+
+    var externalUpdatesAvailable: [ExternalSourcePackage] {
+        externalSources.flatMap(\.updatesAvailable)
+    }
+
+    var totalUpdateCount: Int {
+        updatesAvailable.count + externalUpdatesAvailable.count
+    }
+
+    var hasAnyUpdate: Bool {
+        totalUpdateCount > 0 || flakeLockChanged
+    }
+}
+
+struct InstallRequest: Codable, Identifiable, Equatable {
+    var displayName: String
+    var kind: StoreAppKind
+    var targetSummary: String?
+    var isThirdParty: Bool?
+    var nixpkgsAttr: String?
+    var flakeUrl: String?
+    var outputAttr: String?
+    var githubRepo: String?
+    var assetName: String?
+    var assetSha256: String?
+    var description: String?
+    var sourceUrl: String?
+
+    var id: String {
+        "\(kind.rawValue):\(nixpkgsAttr ?? flakeUrl ?? githubRepo ?? displayName):\(outputAttr ?? "")"
+    }
+
+    var resolvedTargetSummary: String {
+        if let s = targetSummary, !s.isEmpty { return s }
+        switch kind {
+        case .nixpkgs: return "nixpkgs#\(nixpkgsAttr ?? displayName)"
+        case .flake: return "\(flakeUrl ?? "")#\(outputAttr ?? "default")"
+        case .githubRelease: return "github:\(githubRepo ?? "") (Release)"
+        }
+    }
+
+    var resolvedIsThirdParty: Bool {
+        isThirdParty ?? (kind == .flake || kind == .githubRelease)
+    }
+}
+
+struct ParsedDeepLinkPayload: Codable {
+    var kind: String
+    var request: InstallRequest?
+    var query: String?
+}
+
+struct BuiltInstallLink: Codable {
+    var url: String
+    var html: String
+}
+
+struct StoreUpdateReply: Codable {
+    var channel: String?
+    var current: String?
+    var available: String?
+    var managed: Bool?
+    var input: String?
+    var error: String?
+}
+
+enum StoreUpdateAction: Equatable {
+    case restart(version: String)
+    case updateInput(input: String)
+}
+
+struct StoreSelfUpdateState: Equatable {
+    var current: String = "0.6.0"
+    var channel: String = "github"
+    var action: StoreUpdateAction? = nil
+    var message: String = "Check for app updates"
+    var checking: Bool = false
+    var checked: Bool = false
+}
+
+struct CoreStatePayload: Codable {
+    var config: AppConfig
+    var defaultStorePath: String
+    var defaultHostName: String
+    var appVersion: String
+    var envStatus: EnvironmentStatus
+    var manifest: StoreManifest
+    var externalCatalog: ExternalSourceCatalog
+    var installedBundles: [String: String]
+    var selfBundlePath: String
+    var isNixManagedSelf: Bool
+    var dotfilesSnippet: String
+    var curatedApps: [CatalogApp]?
+    var checkResult: CheckResult?
+}
+
+enum StorePhase: Equatable {
+    case idle
+    case checking
+    case installing(String)
+    case removing(String)
+    case updating(String)
+    case bootstrapping(String)
+    case succeeded(String)
+    case failed(String)
+
+    var isBusy: Bool {
+        switch self {
+        case .checking, .installing, .removing, .updating, .bootstrapping:
+            return true
+        case .idle, .succeeded, .failed:
+            return false
+        }
+    }
+}
+
+enum StoreSidebarTab: String, CaseIterable, Identifiable {
+    case discover = "Discover"
+    case installed = "Installed"
+    case updates = "Updates"
+    case setup = "Setup & System"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .discover: return "sparkles"
+        case .installed: return "square.stack.3d.up.fill"
+        case .updates: return "arrow.down.circle.fill"
+        case .setup: return "gearshape.2.fill"
+        }
+    }
+}
+
+let appCategories: [String] = [
+    "All",
+    "Productivity",
+    "Developer Tools",
+    "Browsers",
+    "Communication",
+    "Media & Design",
+    "Utilities"
+]

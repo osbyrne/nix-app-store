@@ -1,6 +1,6 @@
 namespace nix_app_store
 
-pub const APP_VERSION: str = "0.5.0"
+pub const APP_VERSION: str = "0.6.0"
 pub const UPDATER_REPOSITORY: str = "osbyrne/nix-app-store"
 pub const UPDATER_DMG_PATTERN: str = "NixAppStore-{version}-macos-arm64.dmg"
 
@@ -162,10 +162,8 @@ fn call_store_updater(
     let req_json = "{${std.text.join(fields, ",")}}"
     let reply = mac_bridge_updater_call(req_json)
 
-    // Validate response (and confirm version match for install)
     let parsed = try { parse_store_update_json(reply)? } catch {
         err => {
-            // If check failed only because dylib is absent in an unbundled dev run, fall back for Nix installs
             if approved_version.is_empty() && err.message.contains("cannot load the app updater") {
                 let fb = inspect_store_self_update_fallback(config)
                 if fb.channel == .Nix {
@@ -194,21 +192,33 @@ fn call_store_updater(
 }
 
 fn write_worker_line(json_line: str) needs { std.sys.Stdio } {
-    let payload = "$json_line\n"
+    let single_line = json_line.replace("\r", "").replace("\n", " ")
+    let payload = "$single_line\n"
     let bytes = std.bytes.of_str(payload)
     let _ = try { std.sys.Stdio.write_out(bytes.view_of())? } catch { _ => () }
 }
 
-fn emit_worker_ok(op: str, message: str, extra_json: str) needs { std.sys.Stdio } {
-    if extra_json.is_empty() {
-        write_worker_line("{\"kind\":\"ok\",\"op\":${std.json.encode(op)},\"message\":${std.json.encode(message)}}")
-    } else {
-        write_worker_line("{\"kind\":\"ok\",\"op\":${std.json.encode(op)},\"message\":${std.json.encode(message)},\"data\":$extra_json}")
+fn emit_worker_ok(op: str, req_id: str, message: str, extra_json: str) needs { std.sys.Stdio } {
+    let f: Vec<str> = [
+        jstr_field("kind", "ok"),
+        jstr_field("op", op),
+    ]
+    push_opt_str_field(mut f, "reqId", req_id)
+    f.push(jstr_field("message", message))
+    if !extra_json.is_empty() {
+        f.push("\"data\":$extra_json")
     }
+    write_worker_line("{${std.text.join(f, ",")}}")
 }
 
-fn emit_worker_err(op: str, message: str) needs { std.sys.Stdio } {
-    write_worker_line("{\"kind\":\"err\",\"op\":${std.json.encode(op)},\"error\":${std.json.encode(message)}}")
+fn emit_worker_err(op: str, req_id: str, message: str) needs { std.sys.Stdio } {
+    let f: Vec<str> = [
+        jstr_field("kind", "err"),
+        jstr_field("op", op),
+    ]
+    push_opt_str_field(mut f, "reqId", req_id)
+    f.push(jstr_field("error", message))
+    write_worker_line("{${std.text.join(f, ",")}}")
 }
 
 fn config_from_request(req: std.json.Value) -> AppConfig needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -230,47 +240,334 @@ fn config_from_request(req: std.json.Value) -> AppConfig needs { std.sys.Env, st
     c
 }
 
+fn jbool_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+fn encode_env_status_json(st: EnvironmentStatus) -> str {
+    let f: Vec<str> = [
+        "\"nixInstalled\":${jbool_str(st.nix_installed)}",
+        "\"isDeterminateNix\":${jbool_str(st.is_determinate_nix)}",
+        jstr_field("nixVersion", st.nix_version),
+        "\"darwinRebuildInstalled\":${jbool_str(st.darwin_rebuild_installed)}",
+        "\"flakeExists\":${jbool_str(st.flake_exists)}",
+        "\"isManagedStoreFlake\":${jbool_str(st.is_managed_store_flake)}",
+        "\"manifestExists\":${jbool_str(st.manifest_exists)}",
+        "\"launchAgentInstalled\":${jbool_str(st.launch_agent_installed)}",
+        jstr_field("architecture", st.architecture),
+        jstr_field("username", st.username),
+        jstr_field("hostName", st.host_name),
+    ]
+    "{${std.text.join(f, ",")}}"
+}
+
+fn encode_string_map_json(m: Map<str, str>) -> str {
+    let keys = m.keys()
+    keys.sort()
+    let parts: Vec<str> = []
+    for k in keys {
+        if m.get_cloned(k) is .Some(v) {
+            parts.push(jstr_field(k, v))
+        }
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+fn encode_string_list_json(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for item in items {
+        parts.push(std.json.encode(item))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
 fn encode_catalog_apps_json(apps: Vec<CatalogApp>) -> str {
     let parts: Vec<str> = []
     for a in apps {
         let f: Vec<str> = [
+            jstr_field("id", a.id),
             jstr_field("attr", a.attr),
             jstr_field("name", a.name),
             jstr_field("summary", a.summary),
+            jstr_field("category", category_title(a.category)),
+            jstr_field("symbolName", a.symbol_name),
+            "\"iconUrls\":${encode_string_list_json(a.icon_urls)}",
             jstr_field("version", a.version),
+            "\"isFromLiveSearch\":${if a.is_from_live_search { "true" } else { "false" }}",
         ]
         parts.push("{${std.text.join(f, ",")}}")
     }
     "[${std.text.join(parts, ",")}]"
 }
 
+fn encode_install_request_json(r: InstallRequest) -> str {
+    let f: Vec<str> = [
+        jstr_field("displayName", r.display_name),
+        jstr_field("kind", store_app_kind_str(r.kind)),
+        jstr_field("targetSummary", request_target_summary(r)),
+        "\"isThirdParty\":${if request_is_third_party_flake(r) { "true" } else { "false" }}",
+    ]
+    push_opt_str_field(mut f, "nixpkgsAttr", r.nixpkgs_attr)
+    push_opt_str_field(mut f, "flakeUrl", r.flake_url)
+    push_opt_str_field(mut f, "outputAttr", r.output_attr)
+    push_opt_str_field(mut f, "githubRepo", r.github_repo)
+    push_opt_str_field(mut f, "assetName", r.asset_name)
+    push_opt_str_field(mut f, "assetSha256", r.asset_sha256)
+    push_opt_str_field(mut f, "description", r.description)
+    push_opt_str_field(mut f, "sourceUrl", r.source_url)
+    "{${std.text.join(f, ",")}}"
+}
+
+fn encode_local_state_json(
+    cfg: AppConfig,
+    include_bootstrap: bool,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
+    let env_st = inspect_environment(cfg)
+    let manifest = load_manifest(cfg.flake_path)
+    let ext_cat = load_external_sources(cfg.flake_path)
+    let bundles = discover_installed_gui_app_bundles()
+    let bundle_path = mac_bridge_bundle_path()
+    let self_exe = try { std.sys.Process.self_path()? } catch { _ => "" }
+    let resolved_exe = try { std.sys.Fs.resolve(self_exe)? } catch { _ => self_exe }
+    let is_nix_self = resolved_exe.starts_with("/nix/store/")
+    let snippet = existing_dotfiles_module_snippet(cfg.flake_path, cfg.host_name)
+
+    let f: Vec<str> = [
+        "\"config\":${encode_config_json_compact(cfg)}",
+        jstr_field("defaultStorePath", default_store_path()),
+        jstr_field("defaultHostName", default_host_name()),
+        jstr_field("appVersion", APP_VERSION),
+        "\"envStatus\":${encode_env_status_json(env_st)}",
+        "\"manifest\":${encode_manifest_json_compact(manifest)}",
+        "\"externalCatalog\":${encode_external_catalog_json_compact(ext_cat)}",
+        "\"installedBundles\":${encode_string_map_json(bundles)}",
+        jstr_field("selfBundlePath", bundle_path),
+        "\"isNixManagedSelf\":${if is_nix_self { "true" } else { "false" }}",
+        jstr_field("dotfilesSnippet", snippet),
+    ]
+    if include_bootstrap {
+        f.push("\"curatedApps\":${encode_catalog_apps_json(curated_apps())}")
+        if load_cached_check_result() is .Some(cached) {
+            f.push("\"checkResult\":${encode_check_result_json_compact(cached)}")
+        } else {
+            f.push("\"checkResult\":null")
+        }
+    }
+    "{${std.text.join(f, ",")}}"
+}
+
+fn parse_user_install_input(raw_input: str, custom_name: str) -> StoreDeepLink fails { OpError } {
+    let trimmed = raw_input.trim()
+    if trimmed.is_empty() {
+        fail OpError { message: "Enter a GitHub repository, flake reference, nixpkgs package, or nix-app-store:// link." }
+    }
+    let lowered = ascii_lower(trimmed)
+    if lowered.starts_with("nix-app-store://") {
+        let link = try { parse_deep_link(trimmed)? } catch {
+            e => fail OpError { message: url_scheme_error_message(e) }
+        }
+        return link
+    }
+
+    let name = custom_name.trim()
+    let gh_repo = if !lowered.starts_with("github:") && !trimmed.contains("#") {
+        normalize_github_repo(trimmed)
+    } else {
+        ""
+    }
+    if !gh_repo.is_empty() {
+        let url = build_github_install_url(gh_repo, name)
+        return try { parse_deep_link(url)? } catch {
+            e => fail OpError { message: url_scheme_error_message(e) }
+        }
+    }
+
+    let is_flake = lowered.starts_with("github:")
+        || lowered.starts_with("gitlab:")
+        || lowered.starts_with("sourcehut:")
+        || lowered.starts_with("https://")
+        || lowered.starts_with("git+https://")
+    if is_flake {
+        let (base, out) = split_flake_reference(trimmed, "")
+        let out_attr = if out.is_empty() { "default" } else { out }
+        try {
+            validate_flake_url(base)?
+            validate_output_attr(out_attr)?
+        } catch {
+            e => fail OpError { message: url_scheme_error_message(e) }
+        }
+        let url = build_flake_install_url(base, out_attr, name)
+        return try { parse_deep_link(url)? } catch {
+            e => fail OpError { message: url_scheme_error_message(e) }
+        }
+    }
+
+    try { validate_package_attr(trimmed)? } catch {
+        e => fail OpError { message: url_scheme_error_message(e) }
+    }
+    let url = build_nixpkgs_install_url(trimmed, name)
+    try { parse_deep_link(url)? } catch {
+        e => fail OpError { message: url_scheme_error_message(e) }
+    }
+}
+
+fn encode_deep_link_json(link: StoreDeepLink) -> str {
+    match link {
+        .Install { request } => "{\"kind\":\"install\",\"request\":${encode_install_request_json(request)}}"
+        .OpenUpdates => "{\"kind\":\"updates\"}"
+        .OpenInstalled => "{\"kind\":\"installed\"}"
+        .OpenSetup => "{\"kind\":\"setup\"}"
+        .Search { query } => "{\"kind\":\"search\",\"query\":${std.json.encode(query)}}"
+    }
+}
+
 fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
     let req = std.json.Value.parse(line) ?? std.json.Value.Null
     let op = jstr(req, "op")
+    let req_id = jstr(req, "reqId")
     let cfg = config_from_request(req)
+
+    if op == "get_state" {
+        emit_worker_ok(op, req_id, "Loaded state.", encode_local_state_json(cfg, true))
+        return
+    }
+
+    if op == "refresh_local" {
+        emit_worker_ok(op, req_id, "Refreshed state.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "save_config" {
+        let _ = try { save_config(cfg)? } catch {
+            e => { emit_worker_err(op, req_id, "Failed to save settings: ${io_err_msg(e)}"); return }
+        }
+        emit_worker_ok(op, req_id, "Saved configuration.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "init_flake" {
+        let _ = try { initialize_store_flake(cfg, true, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Initialized Nix App Store flake at ${cfg.flake_path}.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "toggle_launch_agent" {
+        let enabled = jbool(req, "enabled", true)
+        let exe = jstr(req, "executablePath")
+        let resolved_exe = if !exe.is_empty() {
+            exe
+        } else {
+            try { std.sys.Process.self_path()? } catch { _ => "" }
+        }
+        if enabled {
+            let _ = try { install_user_agent(resolved_exe, cfg, .WorkerJson)? } catch {
+                e => { emit_worker_err(op, req_id, e.message); return }
+            }
+            emit_worker_ok(op, req_id, "Enabled background update checks.", encode_local_state_json(cfg, false))
+        } else {
+            let _ = try { remove_user_agent(.WorkerJson)? } catch {
+                e => { emit_worker_err(op, req_id, e.message); return }
+            }
+            emit_worker_ok(op, req_id, "Disabled background update checks.", encode_local_state_json(cfg, false))
+        }
+        return
+    }
+
+    if op == "add_external" {
+        let src_obj = jget(req, "source")
+        let kind = parse_external_kind(jstr(src_obj, "kind")) ?? .NixBuild
+        let name = jstr(src_obj, "name").trim()
+        let source_path = jstr(src_obj, "sourcePath").trim()
+        if name.is_empty() || source_path.is_empty() {
+            emit_worker_err(op, req_id, "Name and Source Path are required.")
+            return
+        }
+        let existing = load_external_sources(cfg.flake_path)
+        let raw_id = jstr(src_obj, "id")
+        let id = if !raw_id.is_empty() {
+            raw_id
+        } else {
+            "ext-${ascii_lower(name).replace(" ", "-")}-${existing.sources.len() + 1}"
+        }
+        let src = ExternalPackageSource {
+            id
+            name
+            kind
+            source_path
+            output_attr: jstr(src_obj, "outputAttr").trim()
+            package_attr: jstr(src_obj, "packageAttr").trim()
+            profile_path: jstr(src_obj, "profilePath").trim()
+            update_command: jstr(src_obj, "updateCommand").trim()
+            added_at: now_iso8601()
+        }
+        let _ = try { add_external_source(cfg.flake_path, src)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Added external source ${src.name}.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "remove_external" {
+        let id = jstr(req, "id")
+        let _ = try { remove_external_source(cfg.flake_path, id)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Removed external source.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "parse_link" {
+        let raw = jstr(req, "input")
+        let cname = jstr(req, "customName")
+        let link = try { parse_user_install_input(raw, cname)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Parsed link.", encode_deep_link_json(link))
+        return
+    }
+
+    if op == "build_link" {
+        let kind = parse_store_app_kind(jstr(req, "kind")) ?? .GithubRelease
+        let target = jstr(req, "target").trim()
+        let name = jstr(req, "name").trim()
+        let url = match kind {
+            .Nixpkgs => build_nixpkgs_install_url(target, name)
+            .Flake => {
+                let (base, out) = split_flake_reference(target, "")
+                build_flake_install_url(base, out, name)
+            }
+            .GithubRelease => build_github_install_url(target, name)
+        }
+        let html = build_landing_page_html_snippet(url, if name.is_empty() { "App" } else { name })
+        let data = "{${jstr_field("url", url)},${jstr_field("html", html)}}"
+        emit_worker_ok(op, req_id, "Built install link.", data)
+        return
+    }
 
     if op == "check_store_update" {
         let reply = try { call_store_updater(cfg, "")? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "Checked Nix App Store updates.", reply)
+        emit_worker_ok(op, req_id, "Checked Nix App Store updates.", reply)
         return
     }
 
     if op == "apply_store_update" {
         let ver = jstr(req, "version")
         let reply = try { call_store_updater(cfg, ver)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "Restarting to finish update to $ver.", reply)
+        emit_worker_ok(op, req_id, "Restarting to finish update to $ver.", reply)
         return
     }
 
     if op == "check_updates" {
         let res = try { check_for_updates(cfg, .WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "Update check complete.", encode_check_result_json(res))
+        emit_worker_ok(op, req_id, "Update check complete.", encode_check_result_json_compact(res))
         return
     }
 
@@ -282,28 +579,53 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             nixpkgs_attr: jstr(req, "nixpkgsAttr")
             flake_url: jstr(req, "flakeUrl")
             output_attr: jstr(req, "outputAttr")
+            github_repo: jstr(req, "githubRepo")
+            asset_name: jstr(req, "assetName")
+            asset_sha256: jstr(req, "assetSha256")
             description: jstr(req, "description")
             source_url: jstr(req, "sourceUrl")
         }
         let entry = try { install_app(cfg, ir, .WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "${entry.name} has been installed.", "")
+        emit_worker_ok(op, req_id, "${entry.name} has been installed.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "update_github_app" {
+        let id = jstr(req, "id")
+        let updated = try { update_github_release_app(cfg, id, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        let refreshed = try { check_for_updates(cfg, .Silent)? } catch {
+            _ => CheckResult { checked_at: now_iso8601() }
+        }
+        emit_worker_ok(op, req_id, "${updated.name} has been updated to ${updated.release_version}.", encode_check_result_json_compact(refreshed))
+        return
+    }
+
+    if op == "move_self_to_nix" {
+        let old_bundle = jstr(req, "oldBundlePath")
+        let parent_pid = ju64(req, "parentPid", 0u64)
+        let nix_app = try { move_self_to_nix(cfg, old_bundle, parent_pid, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Moved Nix App Store to $nix_app. Relaunching...", "")
         return
     }
 
     if op == "remove_app" {
         let id = jstr(req, "id")
         let removed = try { remove_app(cfg, id, .WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "${removed.name} has been removed.", "")
+        emit_worker_ok(op, req_id, "${removed.name} has been removed.", encode_local_state_json(cfg, false))
         return
     }
 
     if op == "update_all" {
         let _ = try { run_update_all(cfg, .WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
         let ext_ids = jget(req, "externalSourceIds")
         if ext_ids is .List { items } {
@@ -316,7 +638,7 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
                 for src in catalog.sources {
                     if src.id == target_id {
                         let _ = try { update_external_source(cfg, src, .WorkerJson)? } catch {
-                            e => { emit_worker_err(op, e.message); return }
+                            e => { emit_worker_err(op, req_id, e.message); return }
                         }
                     }
                 }
@@ -325,7 +647,7 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
         let refreshed = try { check_for_updates(cfg, .Silent)? } catch {
             _ => CheckResult { checked_at: now_iso8601() }
         }
-        emit_worker_ok(op, "All Nix apps and system configuration are up to date.", encode_check_result_json(refreshed))
+        emit_worker_ok(op, req_id, "All Nix apps and system configuration are up to date.", encode_check_result_json_compact(refreshed))
         return
     }
 
@@ -333,12 +655,12 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
         let input_name = jstr(req, "inputName")
         let display_name = jstr(req, "displayName")
         let _ = try { run_update_input(cfg, input_name, .WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
         let refreshed = try { check_for_updates(cfg, .Silent)? } catch {
             _ => CheckResult { checked_at: now_iso8601() }
         }
-        emit_worker_ok(op, "$display_name has been updated.", encode_check_result_json(refreshed))
+        emit_worker_ok(op, req_id, "$display_name has been updated.", encode_check_result_json_compact(refreshed))
         return
     }
 
@@ -354,44 +676,44 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
         }
         if found is .Some(src) {
             let _ = try { update_external_source(cfg, src, .WorkerJson)? } catch {
-                e => { emit_worker_err(op, e.message); return }
+                e => { emit_worker_err(op, req_id, e.message); return }
             }
             let refreshed = try { check_for_updates(cfg, .Silent)? } catch {
                 _ => CheckResult { checked_at: now_iso8601() }
             }
-            emit_worker_ok(op, "${src.name} has been updated.", encode_check_result_json(refreshed))
+            emit_worker_ok(op, req_id, "${src.name} has been updated.", encode_check_result_json_compact(refreshed))
         } else {
-            emit_worker_err(op, "External source $source_id not found.")
+            emit_worker_err(op, req_id, "External source $source_id not found.")
         }
         return
     }
 
     if op == "install_determinate_nix" {
         let _ = try { install_determinate_nix(.WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "Determinate Nix installed successfully.", "")
+        emit_worker_ok(op, req_id, "Determinate Nix installed successfully.", encode_local_state_json(cfg, false))
         return
     }
 
     if op == "bootstrap_nix_darwin" {
         let _ = try { bootstrap_nix_darwin(cfg, .WorkerJson)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "nix-darwin is installed and active.", "")
+        emit_worker_ok(op, req_id, "nix-darwin is installed and active.", encode_local_state_json(cfg, false))
         return
     }
 
     if op == "search_nixpkgs" {
         let query = jstr(req, "query")
         let results = try { search_nixpkgs(query, cfg, 40u64)? } catch {
-            e => { emit_worker_err(op, e.message); return }
+            e => { emit_worker_err(op, req_id, e.message); return }
         }
-        emit_worker_ok(op, "Found ${results.len()} package(s).", encode_catalog_apps_json(results))
+        emit_worker_ok(op, req_id, "Found ${results.len()} package(s).", encode_catalog_apps_json(results))
         return
     }
 
-    emit_worker_err(op, "Unknown worker operation: $op")
+    emit_worker_err(op, req_id, "Unknown worker operation: $op")
 }
 
 pub fn run_worker_loop() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
@@ -455,7 +777,6 @@ pub fn format_updates_notification(res: CheckResult) -> (str, str) {
 }
 
 pub fn run_background_check() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
-    mac_bridge_init()
     let cfg = load_config()
     let res = try { check_for_updates(cfg, .Stderr)? } catch {
         e => {
@@ -466,7 +787,6 @@ pub fn run_background_check() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.
     if check_has_any_update(res) {
         let (title, body) = format_updates_notification(res)
         mac_bridge_notify(title, body, true)
-        std.time.sleep(std.time.seconds(1))
     }
     0u8
 }

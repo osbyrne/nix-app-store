@@ -56,9 +56,13 @@ pub fn config_lock_file(c: AppConfig) -> str {
     std.path.join(c.flake_path, "flake.lock")
 }
 
-pub fn encode_config_json(c: AppConfig) -> str {
+pub fn encode_config_json_compact(c: AppConfig) -> str {
     let unfree = if c.allow_unfree { "true" } else { "false" }
-    let raw = "{\"allowUnfree\":$unfree,\"darwinRebuildBin\":${std.json.encode(c.darwin_rebuild_bin)},\"flakePath\":${std.json.encode(c.flake_path)},\"hostName\":${std.json.encode(c.host_name)},\"nixBin\":${std.json.encode(c.nix_bin)},\"updateCheckIntervalSeconds\":${c.update_check_interval_seconds}}"
+    "{\"allowUnfree\":$unfree,\"darwinRebuildBin\":${std.json.encode(c.darwin_rebuild_bin)},\"flakePath\":${std.json.encode(c.flake_path)},\"hostName\":${std.json.encode(c.host_name)},\"nixBin\":${std.json.encode(c.nix_bin)},\"updateCheckIntervalSeconds\":${c.update_check_interval_seconds}}"
+}
+
+pub fn encode_config_json(c: AppConfig) -> str {
+    let raw = encode_config_json_compact(c)
     std.json.format_pretty(raw) ?? raw
 }
 

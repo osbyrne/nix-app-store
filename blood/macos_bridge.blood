@@ -1,19 +1,6 @@
 namespace nix_app_store
 
-pub const NOTIF_EVENT_NONE: i32 = 0i32
-pub const NOTIF_EVENT_OPEN_UPDATES: i32 = 1i32
-pub const NOTIF_EVENT_UPDATE_ALL: i32 = 2i32
-
 pub extern service MacBridgeSys {
-    @target(os = "macos")
-    fn init() -> i32 = "nas_mac_init"
-
-    @target(os = "macos")
-    fn poll_url(mut out: [u8]) -> i64 = "nas_mac_poll_url"
-
-    @target(os = "macos")
-    fn poll_notif_action() -> i32 = "nas_mac_poll_notif_action"
-
     @target(os = "macos")
     fn notify(title: [u8], body: [u8], actionable: i32) -> i32 = "nas_mac_notify"
 
@@ -22,25 +9,6 @@ pub extern service MacBridgeSys {
 
     @target(os = "macos")
     fn updater_call(req: [u8], mut out: [u8]) -> i64 = "nas_mac_updater_call"
-}
-
-pub fn mac_bridge_init() needs { MacBridgeSys } {
-    let _ = MacBridgeSys.init()
-}
-
-pub fn mac_bridge_poll_url() -> Option<str> needs { MacBridgeSys } {
-    let buf = std.buf.filled<u8>(8192, 0u8)
-    let slice = std.buf.slice_mut<u8>(mut buf, 0, 8192)
-    let n = MacBridgeSys.poll_url(mut slice)
-    if n <= 0 { return .None }
-    let len = std.num.min(n.to_u64(), 8192u64)
-    let view = std.buf.slice<u8>(buf, 0, len)
-    let text = std.text.from_utf8_lossy(view)
-    if text.is_empty() { .None } else { .Some(text) }
-}
-
-pub fn mac_bridge_poll_notif_action() -> i32 needs { MacBridgeSys } {
-    MacBridgeSys.poll_notif_action()
 }
 
 pub fn mac_bridge_notify(title: str, body: str, actionable: bool) needs { MacBridgeSys } {

@@ -6,10 +6,6 @@
       url = "github:osbyrne/mac-app-updater";
       flake = false;
     };
-    blood-src = {
-      url = "github:anomalyco/blood/v0.0.22";
-      flake = false;
-    };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     git-hooks = {
       url = "github:cachix/git-hooks.nix";
@@ -21,7 +17,6 @@
     {
       self,
       updater,
-      blood-src,
       nixpkgs,
       git-hooks,
     }:
@@ -41,11 +36,11 @@
           nix-app-store = pkgs.callPackage ./blood {
             inherit
               blood
-              blood-src
               updater
               ;
           };
-          default = nix-app-store;
+          default-bin = pkgs.callPackage ./nix/prebuilt.nix { };
+          default = default-bin;
         }
       );
 
@@ -69,6 +64,7 @@
           default = pkgs.mkShell {
             packages = [
               self.packages.${system}.blood
+              pkgs.swift
               pkgs.darwin.sigtool
               pkgs.nixfmt
             ]

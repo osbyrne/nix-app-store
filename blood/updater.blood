@@ -92,9 +92,9 @@ pub fn install_app(
     }
 
     let is_managed = is_managed_store_flake(config_flake_file(config))
-    if !is_managed && request.kind == .Flake {
+    if !is_managed && (request.kind == .Flake || request.kind == .GithubRelease) {
         fail OpError {
-            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Switch to a managed Nix App Store flake (~/.config/nix-app-store) in Setup to auto-add third-party flake inputs, or add ${request_target_summary(request)} to your dotfiles flake manually."
+            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Switch to a managed Nix App Store flake (~/.config/nix-app-store) in Setup to auto-add third-party apps, or add ${request_target_summary(request)} to your dotfiles flake manually."
         }
     }
 
@@ -103,9 +103,22 @@ pub fn install_app(
     }
 
     let outcome: Result<StoreAppEntry, OpError> = try {
-        emit_log(log, "Adding ${request.display_name} (${request_target_summary(request)}) to apps.json...")
-        let (manifest, entry) = try { add_manifest_app(config.flake_path, request)? } catch {
-            e => fail OpError { message: manifest_error_message(e) }
+        let (manifest, entry) = if request.kind == .GithubRelease {
+            let resolved = resolve_github_release(
+                request.github_repo,
+                request.asset_name,
+                request.asset_sha256,
+                log,
+            )?
+            emit_log(log, "Adding ${request.display_name} (${resolved.repo} ${resolved.tag}) to apps.json...")
+            try { add_manifest_github_release(config.flake_path, request, resolved)? } catch {
+                e => fail OpError { message: manifest_error_message(e) }
+            }
+        } else {
+            emit_log(log, "Adding ${request.display_name} (${request_target_summary(request)}) to apps.json...")
+            try { add_manifest_app(config.flake_path, request)? } catch {
+                e => fail OpError { message: manifest_error_message(e) }
+            }
         }
         if is_managed {
             write_managed_flake(config, manifest, true)?
@@ -174,6 +187,85 @@ fn prepare_update(config: AppConfig) needs { std.sys.Env, std.sys.Fs } fails { O
     }
 }
 
+pub fn update_github_release_app(
+    config: AppConfig,
+    entry_id: str,
+    log: LogTarget,
+) -> StoreAppEntry needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let manifest_before = load_manifest(config.flake_path)
+    let target_opt: Option<StoreAppEntry> = .None
+    for app in manifest_before.apps {
+        if app.id == entry_id && app.kind == .GithubRelease {
+            target_opt = .Some(app.clone())
+            break
+        }
+    }
+    let .Some(target) = target_opt else {
+        fail OpError { message: "GitHub release app '$entry_id' not found in apps.json." }
+    }
+
+    let resolved = resolve_github_release(target.github_repo, "", "", log)?
+    let snap = try { take_manifest_snapshot(config.flake_path)? } catch {
+        e => fail OpError { message: manifest_error_message(e) }
+    }
+
+    let outcome: Result<StoreAppEntry, OpError> = try {
+        let (manifest, updated) = try { update_manifest_github_release(config.flake_path, entry_id, resolved)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        if is_managed_store_flake(config_flake_file(config)) {
+            write_managed_flake(config, manifest, true)?
+            emit_log(log, "Updated Nix App Store flake.nix for ${updated.name} ${updated.release_version}.")
+        }
+        apply_configuration(config, false, log)?
+        emit_log(log, "Updated ${updated.name} to ${updated.release_version}.")
+        .Ok(updated)
+    } catch {
+        e => .Err(e)
+    }
+
+    match outcome {
+        .Ok(entry) => entry
+        .Err(err) => {
+            emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
+            restore_manifest_snapshot(config.flake_path, snap)
+            fail err
+        }
+    }
+}
+
+fn refresh_github_release_entries(
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let manifest = load_manifest(config.flake_path)
+    let changed = false
+    for i in 0..manifest.apps.len() {
+        if manifest.apps[i].kind != .GithubRelease { continue }
+        let app = manifest.apps[i].clone()
+        let latest = try { resolve_github_release(app.github_repo, "", "", log)? } catch {
+            err => {
+                emit_log(log, "Skipping GitHub release refresh for ${app.name}: ${err.message}")
+                continue
+            }
+        }
+        if latest.tag != app.release_tag || latest.asset_sha256 != app.asset_sha256 {
+            emit_log(log, "Updating ${app.name} (${app.release_version} -> ${latest.version})...")
+            manifest.apps[i].release_tag = latest.tag
+            manifest.apps[i].release_version = latest.version
+            manifest.apps[i].asset_name = latest.asset_name
+            manifest.apps[i].asset_url = latest.asset_url
+            manifest.apps[i].asset_sha256 = latest.asset_sha256
+            changed = true
+        }
+    }
+    if changed {
+        try { save_manifest(config.flake_path, manifest)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+    }
+}
+
 pub fn run_update_all(
     config: AppConfig,
     log: LogTarget,
@@ -183,6 +275,7 @@ pub fn run_update_all(
         emit_log(log, "System update complete.")
         return
     }
+    refresh_github_release_entries(config, log)?
     emit_log(log, "Step 1/2: Running nix flake update in ${config.flake_path}...")
     prepare_update(config)?
     let code = run_streaming(config.nix_bin, ["flake", "update"], config.flake_path, [], log)?
@@ -287,4 +380,112 @@ pub fn sync_managed_flake(
     emit_log(log, "Regenerated flake.nix; applying configuration...")
     apply_configuration(config, false, log)?
     emit_log(log, "Configuration synced.")
+}
+
+pub fn locate_nix_installed_store_app(config: AppConfig) -> str needs { std.sys.Env, std.sys.Fs } {
+    let candidates = if uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
+        [
+            std.path.join(user_profile_path(), "Applications/Nix App Store.app"),
+            "/Applications/Nix Apps/Nix App Store.app",
+        ]
+    } else {
+        [
+            "/Applications/Nix Apps/Nix App Store.app",
+            std.path.join(user_profile_path(), "Applications/Nix App Store.app"),
+        ]
+    }
+    for cand in candidates {
+        let exe = std.path.join(cand, "Contents/MacOS/NixAppStore")
+        if is_executable_file(exe) {
+            let resolved = try { std.sys.Fs.resolve(exe)? } catch { _ => "" }
+            if resolved.starts_with("/nix/store/") {
+                return cand.clone()
+            }
+        }
+    }
+    ""
+}
+
+const MOVE_SELF_HANDOFF_SCRIPT: str = "set -eu\npid=$$1\nold_app=$$2\nnew_app=$$3\ni=0\nwhile kill -0 \"$$pid\" 2>/dev/null; do\n  i=$$((i + 1))\n  if [ \"$$i\" -ge 300 ]; then exit 1; fi\n  sleep 0.1\ndone\nif [ -d \"$$old_app\" ] && [ \"$$old_app\" != \"$$new_app\" ]; then\n  trash=\"$$HOME/.Trash\"\n  mkdir -p \"$$trash\"\n  base=$$(basename \"$$old_app\")\n  dest=\"$$trash/$$base\"\n  if [ -e \"$$dest\" ]; then\n    dest=\"$$trash/$${base%.app}-$$(date +%s).app\"\n  fi\n  /bin/mv \"$$old_app\" \"$$dest\" || true\nfi\n/usr/bin/open \"$$new_app\"\n"
+
+pub fn move_self_to_nix(
+    config: AppConfig,
+    old_bundle_path: str,
+    parent_pid: u64,
+    log: LogTarget,
+) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let status = inspect_environment(config)
+    if !status.nix_installed {
+        fail OpError { message: "Determinate Nix is not installed yet. Complete Setup first." }
+    }
+    if status.flake_exists && !status.is_managed_store_flake {
+        fail OpError {
+            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Import nix-app-store.darwinModules.default in your dotfiles flake, or switch Flake Path to ~/.config/nix-app-store first."
+        }
+    }
+    if old_bundle_path.is_empty() || old_bundle_path.starts_with("/nix/store/") {
+        fail OpError { message: "Nix App Store is not running as a standalone .app bundle." }
+    }
+
+    let manifest = load_manifest(config.flake_path)
+    let already_in_manifest = false
+    for app in manifest.apps {
+        if app.kind == .Flake && ascii_lower(app.flake_url).contains("osbyrne/nix-app-store") {
+            already_in_manifest = true
+            break
+        }
+    }
+
+    if !already_in_manifest {
+        let req = InstallRequest {
+            display_name: "Nix App Store"
+            kind: .Flake
+            flake_url: "github:osbyrne/nix-app-store"
+            output_attr: "default"
+            description: "The native macOS App Store for Determinate Nix and nix-darwin"
+        }
+        let _ = install_app(config, req, log)?
+    } else {
+        emit_log(log, "Nix App Store is already in apps.json; applying configuration...")
+        apply_configuration(config, false, log)?
+    }
+
+    let nix_app_path = locate_nix_installed_store_app(config)
+    if nix_app_path.is_empty() {
+        fail OpError {
+            message: "Installed Nix App Store via Nix, but could not locate the Nix-managed app bundle in Applications."
+        }
+    }
+
+    if file_exists(user_agent_plist_path()) {
+        let nix_exe = std.path.join(nix_app_path, "Contents/MacOS/NixAppStore")
+        emit_log(log, "Updating background LaunchAgent to use $nix_exe...")
+        let _ = try { install_user_agent(nix_exe, config, log)? } catch {
+            e => emit_log(log, "Warning: could not update LaunchAgent: ${e.message}")
+        }
+    }
+
+    if parent_pid >= 2u64 {
+        let launch = "nohup /bin/sh -c \"$$1\" handoff \"$$2\" \"$$3\" \"$$4\" </dev/null >/dev/null 2>&1 &"
+        let res = run_capturing(
+            "/bin/sh",
+            [
+                "-c",
+                launch,
+                "launch",
+                MOVE_SELF_HANDOFF_SCRIPT.clone(),
+                "$parent_pid",
+                old_bundle_path.clone(),
+                nix_app_path.clone(),
+            ],
+            "",
+            [],
+        )?
+        if res.exit_code != 0u8 {
+            fail OpError { message: "Installed Nix App Store at $nix_app_path, but could not launch handoff helper: ${res.stderr.trim()}" }
+        }
+        emit_log(log, "Moving standalone app to Trash and relaunching $nix_app_path...")
+    }
+
+    nix_app_path
 }

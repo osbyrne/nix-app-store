@@ -48,7 +48,8 @@ pub fn applescript_escape(value: str) -> str {
 }
 
 pub fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return false }
+    let st = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => return false }
     if !(st.kind is .File) { return false }
     (st.mode & 73u16) != 0u16
 }
@@ -58,7 +59,8 @@ pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
 }
 
 pub fn is_directory(path: str) -> bool needs { std.sys.Fs } {
-    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => return false }
+    let st = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => return false }
     st.kind is .Dir
 }
 

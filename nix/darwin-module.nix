@@ -13,7 +13,9 @@ let
       let
         parsed = builtins.fromJSON (builtins.readFile cfg.manifestFile);
         entries = parsed.apps or [ ];
-        nixpkgsEntries = builtins.filter (a: (a.kind or "nixpkgs") == "nixpkgs" && (a.attr or null) != null) entries;
+        nixpkgsEntries = builtins.filter (
+          a: (a.kind or "nixpkgs") == "nixpkgs" && (a.attr or null) != null
+        ) entries;
         resolveAttr =
           attr:
           let
@@ -31,8 +33,8 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.nix-app-store;
-      description = "The nix-app-store package to install.";
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default-bin;
+      description = "The nix-app-store package to install (defaults to prebuilt default-bin).";
     };
 
     flakePath = lib.mkOption {
@@ -82,14 +84,13 @@ in
         RunAtLoad = false;
         StandardOutPath = "/tmp/nix-app-store-check.out.log";
         StandardErrorPath = "/tmp/nix-app-store-check.err.log";
-        EnvironmentVariables =
-          {
-            NIX_APP_STORE_HOST = cfg.hostName;
-            PATH = "/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:/usr/bin:/bin";
-          }
-          // lib.optionalAttrs (cfg.flakePath != null) {
-            NIX_APP_STORE_FLAKE_PATH = cfg.flakePath;
-          };
+        EnvironmentVariables = {
+          NIX_APP_STORE_HOST = cfg.hostName;
+          PATH = "/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:/usr/bin:/bin";
+        }
+        // lib.optionalAttrs (cfg.flakePath != null) {
+          NIX_APP_STORE_FLAKE_PATH = cfg.flakePath;
+        };
       };
     };
   };

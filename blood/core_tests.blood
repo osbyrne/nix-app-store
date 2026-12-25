@@ -409,3 +409,123 @@ test "background notification formats updated package previews" {
     assert lt == "Nix App Store update available"
     assert lb.contains("Flake inputs")
 }
+
+test "github release repo normalization and deep link parsing" {
+    assert normalize_github_repo("osbyrne/nix-app-store") == "osbyrne/nix-app-store"
+    assert normalize_github_repo("https://github.com/osbyrne/nix-app-store") == "osbyrne/nix-app-store"
+    assert normalize_github_repo("https://github.com/osbyrne/nix-app-store/releases/latest") == "osbyrne/nix-app-store"
+    assert normalize_github_repo("github.com/osbyrne/nix-app-store.git") == "osbyrne/nix-app-store"
+    assert normalize_github_repo("../bad/repo").is_empty()
+    assert normalize_github_repo("onlyone").is_empty()
+    assert normalize_github_repo("owner/repo/tree/main").is_empty()
+
+    let link = parse_deep_link("nix-app-store://install?github=osbyrne%2Fmacclean&name=MacClean")?
+    if link is .Install { request } {
+        assert request.kind == .GithubRelease
+        assert request.github_repo == "osbyrne/macclean"
+        assert request.display_name == "MacClean"
+    } else {
+        assert false
+    }
+
+    let built = build_github_install_url("osbyrne/macclean", "MacClean")
+    assert built == "nix-app-store://install?github=osbyrne/macclean&name=MacClean"
+}
+
+test "github release asset selection prefers Apple Silicon and rejects other platforms" {
+    let assets: Vec<GithubReleaseAsset> = [
+        GithubReleaseAsset { name: "App-1.0.0-linux-arm64.zip", download_url: "https://github.com/o/r/releases/download/v1.0.0/App-1.0.0-linux-arm64.zip" },
+        GithubReleaseAsset { name: "App-1.0.0-macos-x86_64.dmg", download_url: "https://github.com/o/r/releases/download/v1.0.0/App-1.0.0-macos-x86_64.dmg" },
+        GithubReleaseAsset { name: "App-1.0.0-universal.dmg", download_url: "https://github.com/o/r/releases/download/v1.0.0/App-1.0.0-universal.dmg" },
+        GithubReleaseAsset { name: "App-1.0.0-macos-arm64.dmg", download_url: "https://github.com/o/r/releases/download/v1.0.0/App-1.0.0-macos-arm64.dmg" },
+        GithubReleaseAsset { name: "App-1.0.0-macos-arm64.zip", download_url: "https://github.com/o/r/releases/download/v1.0.0/App-1.0.0-macos-arm64.zip", digest_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        GithubReleaseAsset { name: "App-1.0.0-macos-arm64.zip.sig", download_url: "https://github.com/o/r/releases/download/v1.0.0/App-1.0.0-macos-arm64.zip.sig" },
+    ]
+    let picked = select_macos_arm64_asset(assets, "")
+    if picked is .Some(a) {
+        assert a.name == "App-1.0.0-macos-arm64.zip"
+    } else {
+        assert false
+    }
+
+    let picked_pref = select_macos_arm64_asset(assets, "App-1.0.0-universal.dmg")
+    if picked_pref is .Some(a) {
+        assert a.name == "App-1.0.0-universal.dmg"
+    } else {
+        assert false
+    }
+}
+
+test "checksum parser extracts sha256 from standard, single-file, and BSD formats" {
+    let h = "4820c5f4fef1fadccf7ce94bb1f3e480ee373675571a41e111bb93573b331779"
+    let sums = "bc87e3cd8d42841b9d6c7bcc15742aaba6bf3e439321de82fe17cbe24a6de078  NixAppStore-0.5.0-macos-arm64.dmg\n$h  *NixAppStore-0.5.0-macos-arm64.zip\n"
+    assert parse_sha256_from_checksums_text(sums, "NixAppStore-0.5.0-macos-arm64.zip", false) == h
+    assert parse_sha256_from_checksums_text("$h\n", "NixAppStore-0.5.0-macos-arm64.zip", true) == h
+    assert parse_sha256_from_checksums_text("SHA256 (MyApp.dmg) = $h", "MyApp.dmg", false) == h
+    assert parse_sha256_from_checksums_text("MyApp.dmg: $h", "MyApp.dmg", false) == h
+    assert parse_sha256_from_checksums_text(sums, "Other.zip", false).is_empty()
+}
+
+test "github release manifest codec and flake generation support hash-verified binaries" {
+    let h = "4820c5f4fef1fadccf7ce94bb1f3e480ee373675571a41e111bb93573b331779"
+    let entry = StoreAppEntry {
+        id: "github:osbyrne/nix-app-store"
+        name: "Nix App Store"
+        kind: .GithubRelease
+        github_repo: "osbyrne/nix-app-store"
+        release_tag: "v0.5.0"
+        release_version: "0.5.0"
+        asset_name: "NixAppStore-0.5.0-macos-arm64.zip"
+        asset_url: "https://github.com/osbyrne/nix-app-store/releases/download/v0.5.0/NixAppStore-0.5.0-macos-arm64.zip"
+        asset_sha256: h.clone()
+        installed_at: "2026-12-25T00:00:00Z"
+    }
+    let m = StoreManifest { apps: [entry] }
+    let encoded = encode_manifest_json(m)
+    let decoded = decode_manifest_json(encoded)?
+    assert decoded.apps.len() == 1
+    assert decoded.apps[0].kind == .GithubRelease
+    assert decoded.apps[0].github_repo == "osbyrne/nix-app-store"
+    assert decoded.apps[0].asset_sha256 == h
+
+    let flake = generate_flake_nix(decoded, StoreFlakeParameters { host_name: "mac", username: "osbyrne" })
+    assert flake.contains("resolveGithubRelease")
+    assert flake.contains("pkgs.fetchurl")
+    assert flake.contains("pkgs._7zz")
+    assert flake.contains("pkgs.unzip")
+}
+
+test "is_executable_file and is_directory follow symlinks" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/nix-app-store-symlink-test-${std.sys.Process.pid()}-${std.time.wall_ns()}"
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        defer { let _ = try { std.sys.Fs.remove_tree(dir)? } catch { _ => () } }
+
+        std.sys.Fs.symlink("/bin/sh", "$dir/sh-link")?
+        std.sys.Fs.symlink("$dir/sub", "$dir/sub-link")?
+
+        assert is_executable_file("$dir/sh-link")
+        assert !is_executable_file("$dir/missing-link")
+        assert is_directory("$dir/sub-link")
+        assert !is_directory("$dir/sh-link")
+    }
+}
+
+test "catalog icon URL resolution for curated and nixpkgs apps" {
+    let apps = curated_apps()
+    assert apps.len() >= 30
+    for app in apps {
+        assert !app.icon_urls.is_empty()
+    }
+
+    let ff = icon_urls_for_app("firefox-bin", "", "")
+    assert ff[0] == "https://raw.githubusercontent.com/alielsokary/CaskFlow/icons/firefox.png"
+    assert ff[1] == "https://raw.githubusercontent.com/alielsokary/CaskFlow/icons/firefox-bin.png"
+
+    let jb = icon_urls_for_app("jetbrains.idea-community", "", "")
+    assert jb[0] == "https://raw.githubusercontent.com/alielsokary/CaskFlow/icons/idea-community.png"
+    assert jb[1] == "https://cdn.jsdelivr.net/gh/selfhst/icons/png/idea-community.png"
+
+    let aero = icon_urls_for_app("aerospace", "aerospace", "https://example.com/aero.png")
+    assert aero[0] == "https://example.com/aero.png"
+}

@@ -38,7 +38,9 @@ export PATH="$(dirname "$blood_bin"):/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export BLOOD_CC=/usr/bin/clang
 export SDKROOT=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 
-(cd "$root/blood" && "$blood_bin" pkg fetch)
+if [ -f "$root/blood/package.lock" ]; then
+  (cd "$root/blood" && "$blood_bin" pkg fetch)
+fi
 
 case "${1:-run}" in
   test)
@@ -46,8 +48,13 @@ case "${1:-run}" in
     exec "$blood_bin" test
     ;;
   check)
-    cd "$root/blood"
-    exec "$blood_bin" check
+    (cd "$root/blood" && "$blood_bin" check)
+    exec /usr/bin/swiftc \
+      -typecheck \
+      -parse-as-library \
+      -target arm64-apple-macosx15.0 \
+      -sdk "$SDKROOT" \
+      "$root"/macos/*.swift
     ;;
   lint)
     cd "$root/blood"
@@ -108,13 +115,29 @@ if [ -f "$updater_dylib" ]; then
   codesign --force --sign - "$fw/libmac_app_updater.dylib"
 fi
 
-(cd "$root/blood" && "$blood_bin" build -o "$bin/NixAppStore")
+(cd "$root/blood" && "$blood_bin" build -o "$bin/nix-app-store-core")
 
-iconv=$(otool -L "$bin/NixAppStore" | awk '/nix\/store.*libiconv\.2\.dylib/ {print $1}')
-if [ -n "$iconv" ]; then
-  install_name_tool -change "$iconv" /usr/lib/libiconv.2.dylib "$bin/NixAppStore"
-fi
+/usr/bin/swiftc \
+  -O \
+  -whole-module-optimization \
+  -parse-as-library \
+  -target arm64-apple-macosx15.0 \
+  -sdk "$SDKROOT" \
+  -framework SwiftUI \
+  -framework AppKit \
+  -framework UserNotifications \
+  -framework Foundation \
+  "$root"/macos/*.swift \
+  -o "$bin/NixAppStore"
 
+for target_bin in "$bin/nix-app-store-core" "$bin/NixAppStore"; do
+  iconv=$(otool -L "$target_bin" | awk '/nix\/store.*libiconv\.2\.dylib/ {print $1}')
+  if [ -n "$iconv" ]; then
+    install_name_tool -change "$iconv" /usr/lib/libiconv.2.dylib "$target_bin"
+  fi
+done
+
+codesign --force --sign - "$bin/nix-app-store-core"
 codesign --force --sign - "$bin/NixAppStore"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

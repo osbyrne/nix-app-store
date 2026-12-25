@@ -14,11 +14,16 @@ The store locks dependencies as the signed-in user before requesting administrat
 
 When a managed store flake is separate from an existing `/etc/nix-darwin/flake.nix`, the store builds the nix-darwin applications output under `~/Applications/Nix App Store Apps/Applications`. This preserves the system configuration. This mode exposes GUI bundles only and does not add commands to the system path.
 
-## Prebuilt apps
+## Prebuilt apps & GitHub Releases
 
-For default flake installs, the store prefers `packages.<system>.default-bin` when the publisher provides it. Otherwise it uses `default`, which may require compilation on a cache miss. Named outputs are selected exactly. A failed binary download or checksum mismatch fails the installation without retrying from source.
+Nix App Store is designed to install hash-verified prebuilt binaries without compiling locally:
 
-Publishers can expose a `default-bin` derivation using `stdenvNoCC`, a fixed-hash release download and an intact signed bundle under `$out/Applications`. Keep release URLs and hashes pinned per architecture. See [MacClean's package](https://github.com/osbyrne/macclean/blob/trunk/packaging/macos/prebuilt.nix).
+- **Direct GitHub Releases (no `flake.nix` required)**: Install any Apple Silicon macOS app published on GitHub Releases (`owner/repo` or `nix-app-store://install?github=owner/repo`). Nix App Store selects the Apple Silicon / universal `.zip` or `.dmg` build, verifies its published SHA-256 hash (from GitHub's release asset digest or attached `SHA256SUMS` / `.sha256` checksum files), and installs it declaratively via `pkgs.fetchurl` + `stdenvNoCC` in your managed `flake.nix`.
+- **Custom Flake `default-bin`**: For default flake installs, the store prefers `packages.<system>.default-bin` when the publisher provides it (including Nix App Store's own `packages.aarch64-darwin.default-bin` and `default` outputs). Otherwise it uses `default`, which may require compilation on a cache miss. Named outputs are selected exactly. A failed binary download or checksum mismatch fails the installation without retrying from source.
+
+Publishers can expose a `default-bin` derivation using `stdenvNoCC`, a fixed-hash release download and an intact signed bundle under `$out/Applications`. Keep release URLs and hashes pinned per architecture. See [nix/prebuilt.nix](nix/prebuilt.nix) and [MacClean's package](https://github.com/osbyrne/macclean/blob/trunk/packaging/macos/prebuilt.nix).
+
+If you installed Nix App Store from the standalone `.dmg` and later want it managed declaratively by Nix, open **Setup & System** and click **Move to Nix**. It installs the prebuilt `default-bin` bundle via Nix, updates your LaunchAgent if enabled, moves the standalone `.app` to Trash, and relaunches the Nix-managed app.
 
 ## Externally Managed Nix Installations
 
@@ -52,6 +57,10 @@ Removing a source only stops tracking it; it does not modify the external instal
 
 Embed a "Download with Nix App Store" link on any app's landing page:
 
+- **Install from GitHub Releases (no `flake.nix` needed)**:
+  ```
+  nix-app-store://install?github=owner/repo&name=My%20App
+  ```
 - **Install a custom flake app**:
   ```
   nix-app-store://install?flake=github:owner/repo#my-app&name=My%20App
@@ -76,20 +85,28 @@ Embed a "Download with Nix App Store" link on any app's landing page:
 
 Every install link is strictly validated and always displays a confirmation dialog showing the exact source before running any Nix command.
 
+## Architecture
+
+Nix App Store splits native UI from cross-platform core logic:
+
+- **Shared headless core (`blood/`, compiled as `nix-app-store-core`)**: owns Nix and `nix-darwin` operations, manifest and flake generation, GitHub Releases resolution and SHA-256 verification, background update checks, external source tracking, LaunchAgent management, and self-updates. Communicates over single-line NDJSON (`--worker`) so future Linux UI shells (such as GTK4 + libadwaita) can reuse the exact same core.
+- **Thin native macOS shell (`macos/`, compiled as `NixAppStore`)**: pure SwiftUI + AppKit desktop UI with zero business logic, talking to the sibling `nix-app-store-core` helper bundled inside `Nix App Store.app/Contents/MacOS/`.
+
 ## Building & Testing
 
 Requires an Apple Silicon Mac (`aarch64-darwin`) running macOS 15 or later.
 
 ```bash
-# Type-check and run Blood unit + UI tests
+# Type-check Blood core + SwiftUI shell and run Blood core unit tests
 ./scripts/blood.sh check
 ./scripts/blood.sh test
 
 # Build and run the native macOS .app bundle locally
 ./scripts/blood.sh run
 
-# Build the signed macOS .app bundle with Nix
+# Build the signed macOS .app bundle with Nix (prebuilt default-bin or from source)
 nix build
+nix build .#nix-app-store
 ```
 
 You can test the `nix-app-store://` protocol directly from Terminal:

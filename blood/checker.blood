@@ -173,11 +173,77 @@ fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<StoreAppE
         if !entry.output_attr.is_empty() && ascii_lower(entry.output_attr) == lowered {
             return .Some(entry.clone())
         }
-        if ascii_lower(entry.name) == lowered {
+        let entry_name_lower = ascii_lower(entry.name)
+        if entry_name_lower == lowered
+            || lowered.starts_with("$entry_name_lower-")
+            || entry_name_lower.starts_with("$lowered-")
+        {
             return .Some(entry.clone())
+        }
+        if entry.kind == .Flake && !entry.flake_url.is_empty() {
+            let repo_parts = entry.flake_url.split("/")
+            if repo_parts.len() >= 2 {
+                let repo_leaf = ascii_lower(repo_parts[repo_parts.len() - 1])
+                if !repo_leaf.is_empty() && (repo_leaf == lowered || lowered.starts_with("$repo_leaf-")) {
+                    return .Some(entry.clone())
+                }
+            }
+        }
+        if entry.kind == .GithubRelease {
+            let clean = ascii_lower(entry.name.replace(" ", "-"))
+            if clean == lowered {
+                return .Some(entry.clone())
+            }
         }
     }
     .None
+}
+
+fn merge_github_release_updates(
+    mut items: Vec<AppUpdateItem>,
+    manifest: StoreManifest,
+    installed_bundles: Map<str, str>,
+    log: LogTarget,
+) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    for entry in manifest.apps {
+        if entry.kind != .GithubRelease || entry.github_repo.is_empty() { continue }
+        let latest = try { resolve_github_release(entry.github_repo, "", "", log)? } catch {
+            err => {
+                emit_log(log, "GitHub release check for ${entry.name} failed: ${err.message}")
+                continue
+            }
+        }
+        let has_newer = latest.tag != entry.release_tag || latest.asset_sha256 != entry.asset_sha256
+        let avail = if has_newer { latest.version.clone() } else { entry.release_version.clone() }
+        let found = false
+        for i in 0..items.len() {
+            if items[i].manifest_entry_id == entry.id {
+                if items[i].current_version.is_empty() {
+                    items[i].current_version = entry.release_version.clone()
+                }
+                items[i].available_version = avail.clone()
+                items[i].source = "github"
+                items[i].flake_input_name = ""
+                found = true
+                break
+            }
+        }
+        if !found {
+            let bpath = installed_bundles.get_cloned(entry.name)
+                ?? installed_bundles.get_cloned(ascii_lower(entry.name))
+                ?? ""
+            items.push(AppUpdateItem {
+                pname: entry.name.clone()
+                current_version: entry.release_version.clone()
+                available_version: avail
+                source: "github"
+                is_gui_app: true
+                app_bundle_path: bpath
+                manifest_entry_id: entry.id.clone()
+                flake_input_name: ""
+            })
+        }
+    }
 }
 
 fn check_all_external_sources(
@@ -290,7 +356,13 @@ pub fn check_for_updates(
         let matched = match_manifest_entry(pkg.pname, manifest)
         let entry_id = if matched is .Some(e) { e.id.clone() } else { "" }
         let input_name = if matched is .Some(e) {
-            if e.kind == .Flake { e.input_name.clone() } else { "nixpkgs" }
+            if e.kind == .Flake {
+                e.input_name.clone()
+            } else if e.kind == .Nixpkgs {
+                "nixpkgs"
+            } else {
+                ""
+            }
         } else { "" }
 
         items.push(AppUpdateItem {
@@ -304,6 +376,8 @@ pub fn check_for_updates(
             flake_input_name: input_name
         })
     }
+
+    merge_github_release_updates(mut items, manifest, installed_bundles, log)
 
     items.sort_by { lhs, rhs =>
         let lu = item_has_update(lhs)

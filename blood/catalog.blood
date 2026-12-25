@@ -1,6 +1,63 @@
 namespace nix_app_store
 
-fn curated(name: str, attr: str, summary: str, category: AppCategory, symbol: str) -> CatalogApp {
+fn push_unique_str(mut list: Vec<str>, value: str) {
+    if value.is_empty() { return }
+    for existing in list {
+        if existing == value { return }
+    }
+    list.push(value.clone())
+}
+
+fn strip_nix_pkg_suffix(slug: str) -> str {
+    let suffixes = ["-bin", "-desktop", "-macos", "-darwin", "-editor", "-app", "-gui", "-client"]
+    for suf in suffixes {
+        if slug.ends_with(suf) && slug.len() > suf.len() {
+            return slug[0..slug.len() - suf.len()].clone()
+        }
+    }
+    ""
+}
+
+pub fn icon_urls_for_app(attr: str, icon_slug: str, explicit_url: str) -> Vec<str> {
+    let urls: Vec<str> = []
+    if !explicit_url.is_empty() {
+        push_unique_str(mut urls, explicit_url.clone())
+    }
+
+    let slugs: Vec<str> = []
+    let explicit_slug = ascii_lower(icon_slug.trim())
+    if !explicit_slug.is_empty() {
+        push_unique_str(mut slugs, explicit_slug)
+    } else {
+        let dot_parts = attr.trim().split(".")
+        let leaf = if dot_parts.len() > 0 {
+            ascii_lower(dot_parts[dot_parts.len() - 1])
+        } else {
+            ascii_lower(attr.trim())
+        }
+        let stripped = strip_nix_pkg_suffix(leaf)
+        // Prefer the stripped name first (e.g. `firefox-bin` -> `firefox`), then raw leaf
+        if !stripped.is_empty() {
+            push_unique_str(mut slugs, stripped)
+        }
+        push_unique_str(mut slugs, leaf)
+    }
+
+    // 1. Real extracted macOS .icns PNGs (CaskFlow)
+    for slug in slugs {
+        push_unique_str(mut urls, "https://raw.githubusercontent.com/alielsokary/CaskFlow/icons/$slug.png")
+    }
+    // 2. Cross-platform community icon CDNs (selfhst/icons + dashboard-icons)
+    for slug in slugs {
+        push_unique_str(mut urls, "https://cdn.jsdelivr.net/gh/selfhst/icons/png/$slug.png")
+    }
+    for slug in slugs {
+        push_unique_str(mut urls, "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/$slug.png")
+    }
+    urls
+}
+
+fn curated(name: str, attr: str, summary: str, category: AppCategory, symbol: str, icon_slug: str) -> CatalogApp {
     CatalogApp {
         id: attr.clone()
         name: name.clone()
@@ -8,53 +65,66 @@ fn curated(name: str, attr: str, summary: str, category: AppCategory, symbol: st
         summary: summary.clone()
         category
         symbol_name: symbol.clone()
+        icon_urls: icon_urls_for_app(attr, icon_slug, "")
+    }
+}
+
+fn curated_with_url(name: str, attr: str, summary: str, category: AppCategory, symbol: str, icon_slug: str, icon_url: str) -> CatalogApp {
+    CatalogApp {
+        id: attr.clone()
+        name: name.clone()
+        attr: attr.clone()
+        summary: summary.clone()
+        category
+        symbol_name: symbol.clone()
+        icon_urls: icon_urls_for_app(attr, icon_slug, icon_url)
     }
 }
 
 pub fn curated_apps() -> Vec<CatalogApp> {
     [
         // Productivity
-        curated("Raycast", "raycast", "Blazingly fast launcher and command bar for macOS", .Productivity, "bolt.circle.fill"),
-        curated("Obsidian", "obsidian", "Local-first Markdown knowledge base and note taking", .Productivity, "doc.text.fill"),
-        curated("Bitwarden", "bitwarden-desktop", "Open-source password manager for all your devices", .Productivity, "lock.shield.fill"),
-        curated("AeroSpace", "aerospace", "i3-like tiling window manager built natively for macOS", .Productivity, "macwindow.split.2x1"),
-        curated("Rectangle", "rectangle", "Move and resize macOS windows with keyboard shortcuts", .Productivity, "rectangle.split.2x2.fill"),
+        curated("Raycast", "raycast", "Blazingly fast launcher and command bar for macOS", .Productivity, "bolt.circle.fill", "raycast"),
+        curated("Obsidian", "obsidian", "Local-first Markdown knowledge base and note taking", .Productivity, "doc.text.fill", "obsidian"),
+        curated("Bitwarden", "bitwarden-desktop", "Open-source password manager for all your devices", .Productivity, "lock.shield.fill", "bitwarden"),
+        curated_with_url("AeroSpace", "aerospace", "i3-like tiling window manager built natively for macOS", .Productivity, "macwindow.split.2x1", "aerospace", "https://raw.githubusercontent.com/nikitabobko/AeroSpace/main/resources/Assets.xcassets/AppIcon.appiconset/icon.png"),
+        curated("Rectangle", "rectangle", "Move and resize macOS windows with keyboard shortcuts", .Productivity, "rectangle.split.2x2.fill", "rectangle"),
 
         // Developer Tools
-        curated("Ghostty", "ghostty", "Fast, native, GPU-accelerated terminal emulator", .Developer, "terminal.fill"),
-        curated("Zed", "zed-editor", "High-performance, multiplayer code editor written in Rust", .Developer, "chevron.left.forwardslash.chevron.right"),
-        curated("Visual Studio Code", "vscode", "Extensible code editor by Microsoft", .Developer, "curlybraces.square.fill"),
-        curated("OrbStack", "orbstack", "Fast, light way to run Docker containers and Linux VMs on Mac", .Developer, "shippingbox.fill"),
-        curated("WezTerm", "wezterm", "GPU-accelerated terminal emulator and multiplexer in Rust", .Developer, "apple.terminal.fill"),
-        curated("Alacritty", "alacritty", "Minimal, GPU-accelerated terminal emulator", .Developer, "terminal"),
-        curated("Kitty", "kitty", "Fast, feature-rich GPU-based terminal emulator", .Developer, "terminal.fill"),
-        curated("Bruno", "bruno", "Fast, Git-friendly open-source API client", .Developer, "network"),
-        curated("TablePlus", "tableplus", "Native GUI client for Postgres, MySQL, SQLite, and more", .Developer, "cylinder.split.1x2.fill"),
-        curated("UTM", "utm", "Full-featured virtual machine host for Apple Silicon and Intel", .Developer, "desktopcomputer"),
+        curated("Ghostty", "ghostty", "Fast, native, GPU-accelerated terminal emulator", .Developer, "terminal.fill", "ghostty"),
+        curated("Zed", "zed-editor", "High-performance, multiplayer code editor written in Rust", .Developer, "chevron.left.forwardslash.chevron.right", "zed"),
+        curated("Visual Studio Code", "vscode", "Extensible code editor by Microsoft", .Developer, "curlybraces.square.fill", "visual-studio-code"),
+        curated("OrbStack", "orbstack", "Fast, light way to run Docker containers and Linux VMs on Mac", .Developer, "shippingbox.fill", "orbstack"),
+        curated("WezTerm", "wezterm", "GPU-accelerated terminal emulator and multiplexer in Rust", .Developer, "apple.terminal.fill", "wezterm"),
+        curated("Alacritty", "alacritty", "Minimal, GPU-accelerated terminal emulator", .Developer, "terminal", "alacritty"),
+        curated("Kitty", "kitty", "Fast, feature-rich GPU-based terminal emulator", .Developer, "terminal.fill", "kitty"),
+        curated("Bruno", "bruno", "Fast, Git-friendly open-source API client", .Developer, "network", "bruno"),
+        curated("TablePlus", "tableplus", "Native GUI client for Postgres, MySQL, SQLite, and more", .Developer, "cylinder.split.1x2.fill", "tableplus"),
+        curated("UTM", "utm", "Full-featured virtual machine host for Apple Silicon and Intel", .Developer, "desktopcomputer", "utm"),
 
         // Browsers
-        curated("Firefox", "firefox-bin", "Fast, independent, privacy-respecting web browser", .Browsers, "flame.fill"),
-        curated("Brave", "brave", "Privacy-oriented Chromium browser with built-in ad blocking", .Browsers, "shield.lefthalf.filled"),
+        curated("Firefox", "firefox-bin", "Fast, independent, privacy-respecting web browser", .Browsers, "flame.fill", "firefox"),
+        curated("Brave", "brave", "Privacy-oriented Chromium browser with built-in ad blocking", .Browsers, "shield.lefthalf.filled", "brave-browser"),
 
         // Communication
-        curated("Slack", "slack", "Team messaging and workplace collaboration", .Communication, "number.square.fill"),
-        curated("Discord", "discord", "Voice, video, and text chat for communities", .Communication, "headphones.circle.fill"),
-        curated("Telegram", "telegram-desktop", "Fast, cloud-synced desktop messaging app", .Communication, "paperplane.fill"),
+        curated("Slack", "slack", "Team messaging and workplace collaboration", .Communication, "number.square.fill", "slack"),
+        curated("Discord", "discord", "Voice, video, and text chat for communities", .Communication, "headphones.circle.fill", "discord"),
+        curated("Telegram", "telegram-desktop", "Fast, cloud-synced desktop messaging app", .Communication, "paperplane.fill", "telegram"),
 
         // Media & Design
-        curated("IINA", "iina", "Modern native media player built specifically for macOS", .Media, "play.circle.fill"),
-        curated("VLC", "vlc-bin", "Universal open-source multimedia player", .Media, "film.fill"),
-        curated("Spotify", "spotify", "Music and podcast streaming desktop app", .Media, "music.note.list"),
-        curated("Blender", "blender", "Free and open-source 3D creation suite", .Media, "cube.transparent.fill"),
-        curated("GIMP", "gimp", "GNU Image Manipulation Program", .Media, "paintbrush.fill"),
-        curated("Inkscape", "inkscape", "Open-source SVG vector graphics editor", .Media, "scribble.variable"),
+        curated("IINA", "iina", "Modern native media player built specifically for macOS", .Media, "play.circle.fill", "iina"),
+        curated("VLC", "vlc-bin", "Universal open-source multimedia player", .Media, "film.fill", "vlc"),
+        curated("Spotify", "spotify", "Music and podcast streaming desktop app", .Media, "music.note.list", "spotify"),
+        curated("Blender", "blender", "Free and open-source 3D creation suite", .Media, "cube.transparent.fill", "blender"),
+        curated("GIMP", "gimp", "GNU Image Manipulation Program", .Media, "paintbrush.fill", "gimp"),
+        curated("Inkscape", "inkscape", "Open-source SVG vector graphics editor", .Media, "scribble.variable", "inkscape"),
 
         // Utilities
-        curated("Stats", "stats", "Native macOS system monitor in your menu bar", .Utilities, "gauge.with.dots.needle.67percent"),
-        curated("Ice", "ice-bar", "Powerful open-source menu bar manager for macOS", .Utilities, "menubar.rectangle"),
-        curated("Maccy", "maccy", "Lightweight open-source clipboard manager for macOS", .Utilities, "doc.on.clipboard.fill"),
-        curated("AltTab", "alt-tab-macos", "Windows-style Alt-Tab window switcher for macOS", .Utilities, "rectangle.on.rectangle"),
-        curated("Wireshark", "wireshark", "Network protocol analyzer and packet inspector", .Utilities, "waveform.path.ecg"),
+        curated("Stats", "stats", "Native macOS system monitor in your menu bar", .Utilities, "gauge.with.dots.needle.67percent", "stats"),
+        curated("Ice", "ice-bar", "Powerful open-source menu bar manager for macOS", .Utilities, "menubar.rectangle", "jordanbaird-ice"),
+        curated("Maccy", "maccy", "Lightweight open-source clipboard manager for macOS", .Utilities, "doc.on.clipboard.fill", "maccy"),
+        curated("AltTab", "alt-tab-macos", "Windows-style Alt-Tab window switcher for macOS", .Utilities, "rectangle.on.rectangle", "alt-tab"),
+        curated("Wireshark", "wireshark", "Network protocol analyzer and packet inspector", .Utilities, "waveform.path.ecg", "wireshark-app"),
     ]
 }
 
@@ -99,6 +169,7 @@ pub fn parse_nix_search_json(json_str: str, query: str, limit: u64) -> Vec<Catal
             let desc = jstr(entry, "description")
             let display_name = if pname.is_empty() { attr.clone() } else { pname }
             let summary = if desc.is_empty() { "Nix package $attr" } else { desc }
+            let urls = icon_urls_for_app(attr, "", "")
             mapped.push(CatalogApp {
                 id: attr.clone()
                 name: display_name
@@ -106,6 +177,7 @@ pub fn parse_nix_search_json(json_str: str, query: str, limit: u64) -> Vec<Catal
                 summary
                 category: .All
                 symbol_name: "shippingbox.fill"
+                icon_urls: urls
                 version
                 is_from_live_search: true
             })
