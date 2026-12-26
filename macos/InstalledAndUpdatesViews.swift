@@ -465,17 +465,19 @@ struct InstalledView: View {
                     .disabled(viewModel.isBusy)
                 }
 
-                if entry.kind == .githubRelease {
-                    updateButton(isUpdating: isUpdatingThis) {
-                        viewModel.updateGithubApp(entryID: entry.id, displayName: entry.name)
-                    }
-                } else if entry.kind == .flake, let inputName = entry.inputName, !inputName.isEmpty {
-                    updateButton(isUpdating: isUpdatingThis) {
-                        viewModel.updateSingleInput(inputName, displayName: entry.name, targetID: entry.id)
-                    }
-                } else {
-                    updateButton(isUpdating: isUpdatingThis) {
-                        viewModel.updateSingleInput("nixpkgs", displayName: entry.name, targetID: entry.id)
+                if matched?.hasUpdate == true || isUpdatingThis {
+                    if entry.kind == .githubRelease {
+                        updateButton(isUpdating: isUpdatingThis) {
+                            viewModel.updateGithubApp(entryID: entry.id, displayName: entry.name)
+                        }
+                    } else if entry.kind == .flake, let inputName = entry.inputName, !inputName.isEmpty {
+                        updateButton(isUpdating: isUpdatingThis) {
+                            viewModel.updateSingleInput(inputName, displayName: entry.name, targetID: entry.id)
+                        }
+                    } else {
+                        updateButton(isUpdating: isUpdatingThis) {
+                            viewModel.updateSingleInput("nixpkgs", displayName: entry.name, targetID: entry.id)
+                        }
                     }
                 }
 
