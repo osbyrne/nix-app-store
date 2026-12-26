@@ -89,3 +89,24 @@ jobs:
             fi
             gh release create "$TAG" dist/* "${ARGS[@]}"
           fi
+
+      - name: Pin verified release image on main
+        if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git fetch origin main
+          git switch --detach FETCH_HEAD
+          rm -rf published
+          ARCHIVE="NixAppStore-${VERSION}-macos-arm64.zip"
+          gh release download "$TAG" --pattern "$ARCHIVE" --dir published
+          python3 scripts/pin-macos-release.py "$TAG" "published/$ARCHIVE" "dist/$ARCHIVE"
+          git add nix/prebuilt.nix
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Pin Nix App Store $TAG prebuilt image for Nix"
+            git push origin HEAD:main
+          fi
