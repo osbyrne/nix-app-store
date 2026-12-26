@@ -109,9 +109,12 @@ pub fn discover_installed_gui_app_bundles() -> Map<str, str> needs { std.sys.Env
         return bundles
     }
 
+    let managed_dir = user_profile_path()
+    let managed_index = load_managed_apps_index(managed_dir)
     let app_dirs = [
         "/Applications/Nix Apps",
-        std.path.join(user_profile_path(), "Applications"),
+        managed_dir.clone(),
+        std.path.join(managed_dir, "Applications"),
         std.path.join(home, "Applications/Home Manager Apps"),
     ]
     let bundles: Map<str, str> = Map.new()
@@ -120,7 +123,18 @@ pub fn discover_installed_gui_app_bundles() -> Map<str, str> needs { std.sys.Env
         for ent in entries {
             if !ent.name.ends_with(".app") { continue }
             let full_path = std.path.join(dir, ent.name)
-            let resolved = try { std.sys.Fs.read_link(full_path)? } catch { _ => full_path.clone() }
+            let store_hint = if dir == managed_dir {
+                managed_index.get_cloned(ent.name) ?? ""
+            } else {
+                ""
+            }
+            let resolved = if !store_hint.is_empty() {
+                store_hint
+            } else {
+                try { std.sys.Fs.resolve(full_path)? } catch {
+                    _ => try { std.sys.Fs.read_link(full_path)? } catch { _ => full_path.clone() }
+                }
+            }
             for comp in resolved.split("/") {
                 if comp.len() > 33 && comp.byte(32) == 45u8 {
                     let drv_name = comp[33..comp.len()].clone()
@@ -141,6 +155,215 @@ pub fn discover_installed_gui_app_bundles() -> Map<str, str> needs { std.sys.Env
         }
     }
     bundles
+}
+
+fn find_manifest_bundle_path(entry: StoreAppEntry, installed_bundles: Map<str, str>) -> str {
+    let key = entry_effective_package_key(entry)
+    let cands: Vec<str> = [key.clone(), ascii_lower(key), entry.name.clone(), ascii_lower(entry.name)]
+    if entry.kind == .Nixpkgs && !entry.attr.is_empty() {
+        cands.push(entry.attr.clone())
+        cands.push(ascii_lower(entry.attr))
+    }
+    if entry.kind == .Flake && !entry.flake_url.is_empty() {
+        let parts = entry.flake_url.split("/")
+        if parts.len() >= 2 {
+            let repo = parts[parts.len() - 1]
+            if !repo.is_empty() {
+                cands.push(repo.clone())
+                cands.push(ascii_lower(repo))
+            }
+        }
+    }
+    for c in cands {
+        if installed_bundles.get_cloned(c) is .Some(p) {
+            return p
+        }
+    }
+    let keys = installed_bundles.keys()
+    keys.sort()
+    for c in cands {
+        let lc = ascii_lower(c)
+        if lc.len() < 3 { continue }
+        for k in keys {
+            let lk = ascii_lower(k)
+            if lk.starts_with("$lc-") || lk.starts_with("$lc ") || lc.starts_with("$lk-") || lc.starts_with("$lk ") {
+                if installed_bundles.get_cloned(k) is .Some(p) {
+                    return p
+                }
+            }
+        }
+    }
+    ""
+}
+
+fn app_bundle_stem(app_filename: str) -> str {
+    if app_filename.ends_with(".app") && app_filename.len() > 4 {
+        return app_filename[0..app_filename.len() - 4].clone()
+    }
+    app_filename.clone()
+}
+
+fn standalone_name_matches_entry(
+    stem_lower: str,
+    entry: StoreAppEntry,
+    nix_bundle_path: str,
+) -> bool {
+    if !nix_bundle_path.is_empty() {
+        let base = std.path.file_name(nix_bundle_path) ?? ""
+        let nix_stem = ascii_lower(app_bundle_stem(base))
+        if !nix_stem.is_empty() && nix_stem == stem_lower {
+            return true
+        }
+    }
+    let entry_name_lower = ascii_lower(entry.name)
+    if stem_lower == entry_name_lower
+        || stem_lower.starts_with("$entry_name_lower ")
+        || stem_lower.starts_with("$entry_name_lower-")
+    {
+        return true
+    }
+    if entry.kind == .Flake && !entry.flake_url.is_empty() {
+        let parts = entry.flake_url.split("/")
+        if parts.len() >= 2 {
+            let repo = ascii_lower(parts[parts.len() - 1])
+            if !repo.is_empty()
+                && (stem_lower == repo
+                    || stem_lower.starts_with("$repo ")
+                    || stem_lower.starts_with("$repo-"))
+            {
+                return true
+            }
+        }
+    }
+    if entry.kind == .Nixpkgs && !entry.attr.is_empty() {
+        let parts = entry.attr.split(".")
+        let leaf = ascii_lower(if parts.is_empty() { entry.attr } else { parts[parts.len() - 1] })
+        let stripped = leaf.replace("-bin", "").replace("-desktop", "").replace("-macos", "")
+        if stem_lower == leaf || stem_lower == stripped || stem_lower.replace(" ", "-") == stripped {
+            return true
+        }
+    }
+    false
+}
+
+pub fn discover_duplicate_standalone_apps(
+    manifest: StoreManifest,
+    installed_bundles: Map<str, str>,
+) -> Vec<DuplicateAppInfo> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.linux() { return [] }
+    let home = home_dir()
+    let scan_dirs: Vec<(str, str)> = [
+        ("/Applications", "/Applications"),
+        (std.path.join(home, "Applications"), "~/Applications"),
+    ]
+    let out: Vec<DuplicateAppInfo> = []
+    let seen_paths: Set<str> = Set.new()
+
+    for pair in scan_dirs {
+        let (dir, label) = pair
+        let entries = try { std.sys.Fs.list(dir)? } catch { _ => continue }
+        for ent in entries {
+            if !ent.name.ends_with(".app") { continue }
+            let full_path = std.path.join(dir, ent.name)
+            let resolved = try { std.sys.Fs.resolve(full_path)? } catch { _ => full_path.clone() }
+            if resolved.starts_with("/nix/store/") || resolved.starts_with("/System/") {
+                continue
+            }
+            if seen_paths.contains(full_path) { continue }
+            let stem = app_bundle_stem(ent.name)
+            let stem_lower = ascii_lower(stem)
+            for app in manifest.apps {
+                let nix_path = find_manifest_bundle_path(app, installed_bundles)
+                if standalone_name_matches_entry(stem_lower, app, nix_path) {
+                    seen_paths.insert(full_path.clone())
+                    out.push(DuplicateAppInfo {
+                        manifest_entry_id: app.id.clone()
+                        app_name: app.name.clone()
+                        standalone_path: full_path.clone()
+                        nix_bundle_path: nix_path
+                        location_label: label.clone()
+                    })
+                    break
+                }
+            }
+        }
+    }
+    out.sort_by { a, b => cmp_ascii_case_insensitive(a.app_name, b.app_name) }
+    out
+}
+
+pub fn discover_migratable_standalone_apps(
+    manifest: StoreManifest,
+    duplicates: Vec<DuplicateAppInfo>,
+) -> Vec<StandaloneAppCandidate> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.linux() { return [] }
+    let home = home_dir()
+    let scan_dirs: Vec<(str, str)> = [
+        ("/Applications", "/Applications"),
+        (std.path.join(home, "Applications"), "~/Applications"),
+    ]
+
+    let dup_paths: Set<str> = Set.new()
+    for d in duplicates {
+        dup_paths.insert(d.standalone_path.clone())
+    }
+    let managed_attrs: Set<str> = Set.new()
+    let managed_names: Set<str> = Set.new()
+    for app in manifest.apps {
+        if !app.attr.is_empty() { managed_attrs.insert(ascii_lower(app.attr)) }
+        managed_names.insert(ascii_lower(app.name))
+    }
+
+    let catalog = curated_apps()
+    let out: Vec<StandaloneAppCandidate> = []
+    let seen_attrs: Set<str> = Set.new()
+
+    for pair in scan_dirs {
+        let (dir, label) = pair
+        let entries = try { std.sys.Fs.list(dir)? } catch { _ => continue }
+        for ent in entries {
+            if !ent.name.ends_with(".app") { continue }
+            let full_path = std.path.join(dir, ent.name)
+            if dup_paths.contains(full_path) { continue }
+            let resolved = try { std.sys.Fs.resolve(full_path)? } catch { _ => full_path.clone() }
+            if resolved.starts_with("/nix/store/") || resolved.starts_with("/System/") {
+                continue
+            }
+            let stem = app_bundle_stem(ent.name)
+            let stem_lower = ascii_lower(stem)
+            let stem_slug = stem_lower.replace(" ", "-")
+            for cat in catalog {
+                let cat_attr_lower = ascii_lower(cat.attr)
+                let cat_name_lower = ascii_lower(cat.name)
+                if managed_attrs.contains(cat_attr_lower) || managed_names.contains(cat_name_lower) {
+                    continue
+                }
+                if seen_attrs.contains(cat_attr_lower) { continue }
+                let attr_parts = cat_attr_lower.split(".")
+                let attr_leaf = if attr_parts.is_empty() { cat_attr_lower.clone() } else { attr_parts[attr_parts.len() - 1].clone() }
+                let attr_stripped = attr_leaf.replace("-bin", "").replace("-desktop", "").replace("-macos", "")
+                if stem_lower == cat_name_lower
+                    || stem_lower == attr_leaf
+                    || stem_lower == attr_stripped
+                    || stem_slug == attr_leaf
+                    || stem_slug == attr_stripped
+                {
+                    seen_attrs.insert(cat_attr_lower)
+                    out.push(StandaloneAppCandidate {
+                        app_name: stem.clone()
+                        bundle_path: full_path.clone()
+                        location_label: label.clone()
+                        catalog_attr: cat.attr.clone()
+                        catalog_name: cat.name.clone()
+                        summary: cat.summary.clone()
+                    })
+                    break
+                }
+            }
+        }
+    }
+    out.sort_by { a, b => cmp_ascii_case_insensitive(a.app_name, b.app_name) }
+    out
 }
 
 struct RawNixPkg {
@@ -227,7 +450,7 @@ fn copy_tree_filtered(src_dir: str, dst_dir: str, is_root: bool) needs { std.sys
     }
 }
 
-fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<StoreAppEntry> {
+pub fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<StoreAppEntry> {
     let lowered = ascii_lower(pname)
     for entry in manifest.apps {
         if !entry.attr.is_empty() {
@@ -247,7 +470,9 @@ fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<StoreAppE
         let entry_name_lower = ascii_lower(entry.name)
         if entry_name_lower == lowered
             || lowered.starts_with("$entry_name_lower-")
+            || lowered.starts_with("$entry_name_lower ")
             || entry_name_lower.starts_with("$lowered-")
+            || entry_name_lower.starts_with("$lowered ")
         {
             return .Some(entry.clone())
         }
@@ -255,7 +480,11 @@ fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<StoreAppE
             let repo_parts = entry.flake_url.split("/")
             if repo_parts.len() >= 2 {
                 let repo_leaf = ascii_lower(repo_parts[repo_parts.len() - 1])
-                if !repo_leaf.is_empty() && (repo_leaf == lowered || lowered.starts_with("$repo_leaf-")) {
+                if !repo_leaf.is_empty()
+                    && (repo_leaf == lowered
+                        || lowered.starts_with("$repo_leaf-")
+                        || lowered.starts_with("$repo_leaf "))
+                {
                     return .Some(entry.clone())
                 }
             }
@@ -380,7 +609,7 @@ pub fn check_for_updates(
     emit_log(log, "Running nix flake update in temporary directory...")
     let code = run_streaming(
         config.nix_bin,
-        ["flake", "update", "--flake", "path:$temp_dir"],
+        ["--extra-experimental-features", "nix-command flakes", "flake", "update", "--refresh", "--flake", "path:$temp_dir"],
         temp_dir,
         [],
         log,

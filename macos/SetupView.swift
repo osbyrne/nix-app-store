@@ -43,7 +43,7 @@ struct SetupView: View {
             }
             .padding(20)
         }
-        .onAppear {
+        .task {
             syncFieldsFromConfig()
             refreshGeneratedLink()
         }

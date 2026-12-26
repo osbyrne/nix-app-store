@@ -1,12 +1,206 @@
 namespace nix_app_store
 
-pub fn user_profile_path() -> str needs { std.sys.Env } {
+pub const MANAGED_APPS_INDEX_FILE: str = ".nix-app-store-managed.json"
+
+pub fn user_profile_gc_root() -> str needs { std.sys.Env } {
     if std.os.linux() {
         let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
         let base = if !xdg.is_empty() { xdg } else { std.path.join(home_dir(), ".local/share") }
         return std.path.join(base, "nix-app-store/profile")
     }
+    std.path.join(home_dir(), "Library/Application Support/NixAppStore/current-applications")
+}
+
+pub fn user_profile_path() -> str needs { std.sys.Env } {
+    if std.os.linux() {
+        return user_profile_gc_root()
+    }
     std.path.join(home_dir(), "Applications/Nix App Store Apps")
+}
+
+pub fn load_managed_apps_index(apps_dir: str) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    let idx_path = std.path.join(apps_dir, MANAGED_APPS_INDEX_FILE)
+    let text = try { std.sys.Fs.read_text(idx_path)? } catch {
+        std.sys.IoError { .. } => return out
+        std.Malformed { .. } => return out
+    }
+    let root = std.json.Value.parse(text) ?? std.json.Value.Null
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            let v = match values.get(i) {
+                .Str { value } => value.clone()
+                _ => ""
+            }
+            if !k.is_empty() && !v.is_empty() {
+                out.insert(k.clone(), v)
+            }
+        }
+    }
+    out
+}
+
+fn save_managed_apps_index(apps_dir: str, index: Map<str, str>) needs { std.sys.Fs } {
+    let keys = index.keys()
+    keys.sort()
+    let parts: Vec<str> = []
+    for k in keys {
+        if index.get_cloned(k) is .Some(v) {
+            parts.push(jstr_field(k, v))
+        }
+    }
+    let raw = "{${std.text.join(parts, ",")}}"
+    let pretty = std.json.format_pretty(raw) ?? raw
+    let bytes = std.bytes.of_str(pretty)
+    let idx_path = std.path.join(apps_dir, MANAGED_APPS_INDEX_FILE)
+    let _ = try { std.sys.Fs.write_atomic(idx_path, bytes.view_of())? } catch { _ => () }
+}
+
+fn force_remove_tree(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let link_stat = try { std.sys.Fs.lstat(path)? } catch { _ => return }
+    if link_stat.kind is .Symlink || link_stat.kind is .File {
+        let _ = try { std.sys.Fs.remove(path)? } catch { _ => () }
+        return
+    }
+    let _ = try { run_capturing("/bin/chmod", ["-R", "u+w", path.clone()], "", [])? } catch {
+        _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+    }
+    let _ = try { std.sys.Fs.remove_tree(path)? } catch {
+        _ => {
+            let _ = try { run_capturing("/bin/rm", ["-rf", path.clone()], "", [])? } catch {
+                _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+            }
+        }
+    }
+}
+
+fn clone_app_bundle(src_resolved: str, dst_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    // Prefer APFS copy-on-write clone (-c) so bundles use zero extra disk space while
+    // appearing as real .app directories to Spotlight, Launchpad, and Finder.
+    let res = run_capturing("/bin/cp", ["-cRL", src_resolved.clone(), dst_path.clone()], "", [])?
+    if res.exit_code != 0u8 {
+        force_remove_tree(dst_path)
+        let fallback = run_capturing("/bin/cp", ["-RL", src_resolved.clone(), dst_path.clone()], "", [])?
+        if fallback.exit_code != 0u8 {
+            fail OpError { message: "Failed to clone app bundle into $dst_path: ${fallback.stderr.trim()}" }
+        }
+    }
+    let _ = try { run_capturing("/bin/chmod", ["-R", "u+w", dst_path.clone()], "", [])? } catch {
+        _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+    }
+}
+
+fn register_macos_app_spotlight(bundle_path: str) needs { std.sys.Env, std.sys.Process } {
+    let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    let _ = try { run_capturing(lsreg, ["-f", bundle_path.clone()], "", [])? } catch {
+        _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+    }
+    let _ = try { run_capturing("/usr/bin/mdimport", [bundle_path.clone()], "", [])? } catch {
+        _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+    }
+}
+
+pub fn sync_macos_user_applications(
+    gc_root: str,
+    apps_dir: str,
+    log: LogTarget,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    // Migrate from legacy symlink (~/Applications/Nix App Store Apps -> /nix/store/...) to a real directory.
+    let is_legacy_symlink = try {
+        let st = std.sys.Fs.lstat(apps_dir)?
+        st.kind is .Symlink
+    } catch { _ => false }
+    if is_legacy_symlink {
+        emit_log(log, "Migrating $apps_dir from symlink to APFS-cloned apps directory...")
+        try { std.sys.Fs.remove(apps_dir)? } catch {
+            e => fail OpError { message: "Failed to replace legacy symlink $apps_dir: ${io_err_msg(e)}" }
+        }
+    }
+
+    try { std.sys.Fs.make_dir_all(apps_dir)? } catch {
+        e => fail OpError { message: "Failed to create $apps_dir: ${io_err_msg(e)}" }
+    }
+
+    let prev_index = load_managed_apps_index(apps_dir)
+    let new_index: Map<str, str> = Map.new()
+
+    let src_apps_dir = std.path.join(gc_root, "Applications")
+    let src_entries = try { std.sys.Fs.list(src_apps_dir)? } catch { _ => [] }
+    let synced_count = 0u64
+
+    for ent in src_entries {
+        if !ent.name.ends_with(".app") { continue }
+        let src_link = std.path.join(src_apps_dir, ent.name)
+        let resolved = try { std.sys.Fs.resolve(src_link)? } catch { _ => src_link.clone() }
+        let dst_path = std.path.join(apps_dir, ent.name)
+
+        let already_current = if prev_index.get_cloned(ent.name) is .Some(prev_src) {
+            if prev_src == resolved {
+                let dst_ok = try {
+                    let st = std.sys.Fs.lstat(dst_path)?
+                    st.kind is .Dir
+                } catch { _ => false }
+                dst_ok
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+
+        if !already_current {
+            let staging = std.path.join(apps_dir, ".staging-${ent.name}")
+            force_remove_tree(staging)
+            emit_log(log, "Syncing ${ent.name} via APFS clone...")
+            clone_app_bundle(resolved, staging)?
+            force_remove_tree(dst_path)
+            try { std.sys.Fs.rename(staging, dst_path)? } catch {
+                e => {
+                    force_remove_tree(staging)
+                    fail OpError { message: "Failed to install cloned ${ent.name}: ${io_err_msg(e)}" }
+                }
+            }
+            register_macos_app_spotlight(dst_path)
+            synced_count += 1
+        }
+        new_index.insert(ent.name.clone(), resolved)
+    }
+
+    // Remove .app bundles that were previously managed or left over in apps_dir
+    let existing_entries = try { std.sys.Fs.list(apps_dir)? } catch { _ => [] }
+    for ent in existing_entries {
+        if ent.name.starts_with(".staging-") {
+            force_remove_tree(std.path.join(apps_dir, ent.name))
+            continue
+        }
+        if !ent.name.ends_with(".app") { continue }
+        if new_index.get_view(ent.name).is_none() {
+            emit_log(log, "Removing obsolete ${ent.name} from $apps_dir...")
+            force_remove_tree(std.path.join(apps_dir, ent.name))
+        }
+    }
+
+    save_managed_apps_index(apps_dir, new_index)
+    if synced_count > 0 {
+        emit_log(log, "Synced $synced_count APFS-cloned app(s) into $apps_dir (Spotlight-ready).")
+    }
+}
+
+pub fn is_nix_managed_executable(exe_path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if exe_path.is_empty() { return false }
+    let resolved = try { std.sys.Fs.resolve(exe_path)? } catch { _ => exe_path.clone() }
+    if resolved.starts_with("/nix/store/") {
+        return true
+    }
+    if !std.os.linux() {
+        let apps_dir = user_profile_path()
+        let prefix = "$apps_dir/"
+        if exe_path.starts_with(prefix) || resolved.starts_with(prefix) {
+            return true
+        }
+    }
+    false
 }
 
 fn linux_applications_dir() -> str needs { std.sys.Env } {
@@ -74,7 +268,7 @@ fn write_managed_flake(config: AppConfig, manifest: StoreManifest, is_determinat
 fn lock_inputs(config: AppConfig, refresh: bool, log: LogTarget) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
     prepare_managed_lock(config.flake_path)
     emit_log(log, "Locking flake inputs...")
-    let args: Vec<str> = ["flake", "lock"]
+    let args: Vec<str> = ["--extra-experimental-features", "nix-command flakes", "flake", "lock"]
     if refresh { args.push("--refresh") }
     let code = run_streaming(config.nix_bin, args, config.flake_path, [], log)?
     if code != 0u8 {
@@ -112,15 +306,15 @@ pub fn apply_configuration(
     }
     if uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
         emit_log(log, "Installing apps for this user, preserving /etc/nix-darwin...")
-        let link = user_profile_path()
-        let parent = std.path.parent(link) ?? home_dir()
+        let gc_root = user_profile_gc_root()
+        let parent = std.path.parent(gc_root) ?? home_dir()
         try { std.sys.Fs.make_dir_all(parent)? } catch {
             e => fail OpError { message: "Failed to create $parent: ${io_err_msg(e)}" }
         }
         let target = ".#darwinConfigurations.${config.host_name}.config.system.build.applications"
         let code = run_streaming(
             config.nix_bin,
-            ["build", "--no-update-lock-file", "--out-link", link, target],
+            ["--extra-experimental-features", "nix-command flakes", "build", "--no-update-lock-file", "--out-link", gc_root.clone(), target],
             config.flake_path,
             [],
             log,
@@ -128,6 +322,7 @@ pub fn apply_configuration(
         if code != 0u8 {
             fail OpError { message: "Application build failed (exit $code)." }
         }
+        sync_macos_user_applications(gc_root, user_profile_path(), log)?
         return
     }
 
@@ -342,7 +537,13 @@ pub fn run_update_all(
     refresh_github_release_entries(config, log)?
     emit_log(log, "Step 1/2: Running nix flake update in ${config.flake_path}...")
     prepare_update(config)?
-    let code = run_streaming(config.nix_bin, ["flake", "update"], config.flake_path, [], log)?
+    let code = run_streaming(
+        config.nix_bin,
+        ["--extra-experimental-features", "nix-command flakes", "flake", "update", "--refresh"],
+        config.flake_path,
+        [],
+        log,
+    )?
     if code != 0u8 {
         fail OpError { message: "nix flake update failed (exit code $code)" }
     }
@@ -355,16 +556,42 @@ pub fn run_update_input(
     config: AppConfig,
     input_name: str,
     log: LogTarget,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
     emit_log(log, "Step 1/2: Updating flake input '$input_name' in ${config.flake_path}...")
+    let flake_before: Vec<u8> = try { std.sys.Fs.read(config_flake_file(config))? } catch { _ => [] }
+    let lock_before: Vec<u8> = try { std.sys.Fs.read(config_lock_file(config))? } catch { _ => [] }
     prepare_update(config)?
-    let code = run_streaming(config.nix_bin, ["flake", "update", input_name.clone()], config.flake_path, [], log)?
+    let code = run_streaming(
+        config.nix_bin,
+        ["--extra-experimental-features", "nix-command flakes", "flake", "update", "--refresh", input_name.clone()],
+        config.flake_path,
+        [],
+        log,
+    )?
     if code != 0u8 {
         fail OpError { message: "nix flake update $input_name failed (exit code $code)" }
+    }
+    let flake_after: Vec<u8> = try { std.sys.Fs.read(config_flake_file(config))? } catch { _ => [] }
+    let lock_after: Vec<u8> = try { std.sys.Fs.read(config_lock_file(config))? } catch { _ => [] }
+    let changed = flake_before != flake_after || lock_before != lock_after
+    let profile_missing = if !std.os.linux() && uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
+        let apps_dir = user_profile_path()
+        let is_real_dir = try {
+            let st = std.sys.Fs.lstat(apps_dir)?
+            st.kind is .Dir
+        } catch { _ => false }
+        !is_real_dir || !file_exists(user_profile_gc_root())
+    } else {
+        false
+    }
+    if !changed && !profile_missing {
+        emit_log(log, "Input '$input_name' is already at the latest revision.")
+        return false
     }
     emit_log(log, "Step 2/2: Applying configuration...")
     apply_configuration(config, false, log)?
     emit_log(log, "Updated $input_name successfully.")
+    true
 }
 
 pub fn update_external_source(
@@ -449,22 +676,21 @@ pub fn sync_managed_flake(
 pub fn locate_nix_installed_store_app(config: AppConfig) -> str needs { std.sys.Env, std.sys.Fs } {
     let candidates = if uses_user_applications(config, "/etc/nix-darwin/flake.nix") {
         [
+            std.path.join(user_profile_path(), "Nix App Store.app"),
             std.path.join(user_profile_path(), "Applications/Nix App Store.app"),
             "/Applications/Nix Apps/Nix App Store.app",
         ]
     } else {
         [
             "/Applications/Nix Apps/Nix App Store.app",
+            std.path.join(user_profile_path(), "Nix App Store.app"),
             std.path.join(user_profile_path(), "Applications/Nix App Store.app"),
         ]
     }
     for cand in candidates {
         let exe = std.path.join(cand, "Contents/MacOS/NixAppStore")
-        if is_executable_file(exe) {
-            let resolved = try { std.sys.Fs.resolve(exe)? } catch { _ => "" }
-            if resolved.starts_with("/nix/store/") {
-                return cand.clone()
-            }
+        if is_executable_file(exe) && is_nix_managed_executable(exe) {
+            return cand.clone()
         }
     }
     ""
@@ -552,4 +778,173 @@ pub fn move_self_to_nix(
     }
 
     nix_app_path
+}
+
+fn validate_standalone_app_path(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { OpError } {
+    let trimmed = path.trim()
+    if trimmed.is_empty() || !trimmed.ends_with(".app") {
+        fail OpError { message: "Expected a .app bundle path." }
+    }
+    if trimmed.contains("/../") || trimmed.ends_with("/..") {
+        fail OpError { message: "Invalid app path: $trimmed" }
+    }
+    let user_apps_prefix = "${std.path.join(home_dir(), "Applications")}/"
+    let in_sys_apps = trimmed.starts_with("/Applications/") && !trimmed.starts_with("/Applications/Nix Apps/")
+    let in_user_apps = trimmed.starts_with(user_apps_prefix)
+        && !trimmed.starts_with("${user_profile_path()}/")
+        && !trimmed.starts_with("${std.path.join(home_dir(), "Applications/Home Manager Apps")}/")
+    if !in_sys_apps && !in_user_apps {
+        fail OpError { message: "Refusing to modify app outside /Applications or ~/Applications: $trimmed" }
+    }
+    let resolved = try { std.sys.Fs.resolve(trimmed)? } catch { _ => trimmed.clone() }
+    if resolved.starts_with("/nix/store/") || resolved.starts_with("/System/") {
+        fail OpError { message: "Refusing to trash a system or Nix-store bundle: $trimmed" }
+    }
+    trimmed
+}
+
+pub fn move_bundle_to_trash(
+    raw_path: str,
+    log: LogTarget,
+) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let path = validate_standalone_app_path(raw_path)?
+    let exists = try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch { _ => false }
+    if !exists {
+        fail OpError { message: "App bundle does not exist at $path." }
+    }
+
+    let trash_dir = std.path.join(home_dir(), ".Trash")
+    let _ = try { std.sys.Fs.make_dir_all(trash_dir)? } catch { _ => () }
+    let base = std.path.file_name(path) ?? "App.app"
+    let dest = std.path.join(trash_dir, base)
+    if file_exists(dest) {
+        let stem = if base.ends_with(".app") && base.len() > 4 { base[0..base.len() - 4].clone() } else { base.clone() }
+        let stamp = std.time.wall_ns() / 1000000000i64
+        dest = std.path.join(trash_dir, "$stem-$stamp.app")
+    }
+
+    let mv = run_capturing("/bin/mv", [path.clone(), dest.clone()], "", [])?
+    if mv.exit_code != 0u8 {
+        emit_log(log, "Requesting administrator authorization to move $path to Trash...")
+        let cmd = "/bin/mv ${shell_escape(path)} ${shell_escape(dest)}"
+        run_privileged_shell(cmd, log)?
+    }
+    emit_log(log, "Moved duplicate $path to Trash ($dest).")
+    dest
+}
+
+pub fn trash_all_duplicate_apps(
+    config: AppConfig,
+    log: LogTarget,
+) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let manifest = load_manifest(config.flake_path)
+    let bundles = discover_installed_gui_app_bundles()
+    let dups = discover_duplicate_standalone_apps(manifest, bundles)
+    let removed = 0u64
+    for d in dups {
+        let _ = move_bundle_to_trash(d.standalone_path, log)?
+        removed += 1
+    }
+    removed
+}
+
+pub fn move_app_to_applications(
+    config: AppConfig,
+    entry_id: str,
+    bundle_path: str,
+    log: LogTarget,
+) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if std.os.linux() {
+        fail OpError { message: "Moving apps to /Applications is only supported on macOS." }
+    }
+    let manifest = load_manifest(config.flake_path)
+    let found_entry: Option<StoreAppEntry> = .None
+    for app in manifest.apps {
+        if app.id == entry_id {
+            found_entry = .Some(app.clone())
+            break
+        }
+    }
+    let .Some(entry) = found_entry else {
+        fail OpError { message: "App '$entry_id' not found in apps.json." }
+    }
+
+    let src_bundle = bundle_path.trim()
+    if src_bundle.is_empty() || !file_exists(src_bundle) {
+        let bundles = discover_installed_gui_app_bundles()
+        let key = entry_effective_package_key(entry)
+        src_bundle = bundles.get_cloned(key)
+            ?? bundles.get_cloned(ascii_lower(key))
+            ?? bundles.get_cloned(ascii_lower(entry.name))
+            ?? ""
+    }
+    if src_bundle.is_empty() || !file_exists(src_bundle) {
+        fail OpError { message: "Could not locate installed .app bundle for ${entry.name}." }
+    }
+
+    let resolved_src = try { std.sys.Fs.resolve(src_bundle)? } catch { _ => src_bundle.clone() }
+    let app_name = std.path.file_name(resolved_src) ?? "${entry.name}.app"
+    if !app_name.ends_with(".app") {
+        app_name = "${entry.name}.app"
+    }
+    let dst_path = std.path.join("/Applications", app_name)
+
+    // Move any existing duplicate in /Applications to Trash first
+    let dst_exists = try {
+        let _ = std.sys.Fs.lstat(dst_path)?
+        true
+    } catch { _ => false }
+    if dst_exists {
+        let _ = move_bundle_to_trash(dst_path, log)?
+    }
+
+    emit_log(log, "Copying ${entry.name} into $dst_path...")
+    let cp_res = run_capturing("/bin/cp", ["-cRL", resolved_src.clone(), dst_path.clone()], "", [])?
+    if cp_res.exit_code != 0u8 {
+        force_remove_tree(dst_path)
+        let cp_plain = run_capturing("/bin/cp", ["-RL", resolved_src.clone(), dst_path.clone()], "", [])?
+        if cp_plain.exit_code != 0u8 {
+            emit_log(log, "Requesting administrator authorization to copy into /Applications...")
+            let cmd = "(/bin/cp -cRL ${shell_escape(resolved_src)} ${shell_escape(dst_path)} || /bin/cp -RL ${shell_escape(resolved_src)} ${shell_escape(dst_path)}) && /bin/chmod -R u+w ${shell_escape(dst_path)}"
+            run_privileged_shell(cmd, log)?
+        } else {
+            let _ = try { run_capturing("/bin/chmod", ["-R", "u+w", dst_path.clone()], "", [])? } catch {
+                _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+            }
+        }
+    } else {
+        let _ = try { run_capturing("/bin/chmod", ["-R", "u+w", dst_path.clone()], "", [])? } catch {
+            _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+        }
+    }
+
+    register_macos_app_spotlight(dst_path)
+
+    // Remove the app from Nix App Store now that the standalone copy is safely in /Applications
+    let _ = remove_app(config, entry_id, log)?
+    emit_log(log, "Moved ${entry.name} to $dst_path and removed it from Nix App Store.")
+    dst_path
+}
+
+pub fn migrate_standalone_app_to_nix(
+    config: AppConfig,
+    request: InstallRequest,
+    standalone_path: str,
+    log: LogTarget,
+) -> StoreAppEntry needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let validated = validate_standalone_app_path(standalone_path)?
+    let installed = install_app(config, request, log)?
+    let _ = move_bundle_to_trash(validated, log)?
+    emit_log(log, "Migrated ${installed.name} to Nix App Store and moved $validated to Trash.")
+    installed
+}
+
+pub fn sync_user_apps_now(
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    apply_configuration(config, false, log)?
 }

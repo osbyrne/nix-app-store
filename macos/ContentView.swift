@@ -80,6 +80,63 @@ struct ContentView: View {
         } message: {
             Text("This removes the app from apps.json and switches your Nix configuration.")
         }
+        .confirmationDialog(
+            "Move \(viewModel.pendingMoveToApplications?.entry.name ?? "app") to /Applications?",
+            isPresented: Binding(
+                get: { viewModel.pendingMoveToApplications != nil },
+                set: { if !$0 { viewModel.pendingMoveToApplications = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let req = viewModel.pendingMoveToApplications {
+                Button("Move to /Applications") {
+                    viewModel.confirmMoveToApplications(req)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.pendingMoveToApplications = nil
+            }
+        } message: {
+            Text("Copies the app into /Applications as a normal standalone macOS app and removes it from Nix App Store.")
+        }
+        .confirmationDialog(
+            "Keep standalone \(viewModel.pendingKeepStandalone?.appName ?? "app") and quit Nix for it?",
+            isPresented: Binding(
+                get: { viewModel.pendingKeepStandalone != nil },
+                set: { if !$0 { viewModel.pendingKeepStandalone = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let dup = viewModel.pendingKeepStandalone {
+                Button("Keep \(dup.locationLabel) Copy") {
+                    viewModel.confirmKeepStandalone(dup)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.pendingKeepStandalone = nil
+            }
+        } message: {
+            Text("Leaves \(viewModel.pendingKeepStandalone?.standalonePath ?? "/Applications") untouched and removes this app from Nix App Store.")
+        }
+        .confirmationDialog(
+            "Move \(viewModel.pendingMigrateToNix?.appName ?? "app") to Nix App Store?",
+            isPresented: Binding(
+                get: { viewModel.pendingMigrateToNix != nil },
+                set: { if !$0 { viewModel.pendingMigrateToNix = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let cand = viewModel.pendingMigrateToNix {
+                Button("Move to Nix App Store") {
+                    viewModel.confirmMigrateStandaloneToNix(cand)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.pendingMigrateToNix = nil
+            }
+        } message: {
+            Text("Installs nixpkgs#\(viewModel.pendingMigrateToNix?.catalogAttr ?? "") declaratively via Nix App Store, then moves \(viewModel.pendingMigrateToNix?.bundlePath ?? "") to Trash.")
+        }
         .alert(
             "Invalid nix-app-store:// Link",
             isPresented: Binding(
@@ -208,9 +265,18 @@ struct PhaseStatusView: View {
     private func busyLabel(_ text: String) -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(text)
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(text)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.primary)
+                if !viewModel.latestLogLine.isEmpty && viewModel.latestLogLine != text {
+                    Text(viewModel.latestLogLine)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
         }
     }
 }

@@ -250,6 +250,25 @@ pub fn external_check_has_update(res: ExternalSourceCheckResult) -> bool {
 }
 
 @derive(Eq)
+pub struct DuplicateAppInfo {
+    pub manifest_entry_id: str
+    pub app_name: str
+    pub standalone_path: str
+    pub nix_bundle_path: str
+    pub location_label: str
+}
+
+@derive(Eq)
+pub struct StandaloneAppCandidate {
+    pub app_name: str
+    pub bundle_path: str
+    pub location_label: str
+    pub catalog_attr: str
+    pub catalog_name: str
+    pub summary: str
+}
+
+@derive(Eq)
 pub struct AppUpdateItem {
     pub pname: str
     pub current_version: str
@@ -590,6 +609,37 @@ pub fn decode_external_catalog_json(text: str) -> ExternalSourceCatalog fails { 
         }
     }
     ExternalSourceCatalog { version, sources }
+}
+
+pub fn encode_duplicates_json_compact(dups: Vec<DuplicateAppInfo>) -> str {
+    let parts: Vec<str> = []
+    for d in dups {
+        let f: Vec<str> = [
+            jstr_field("manifestEntryID", d.manifest_entry_id),
+            jstr_field("appName", d.app_name),
+            jstr_field("standalonePath", d.standalone_path),
+            jstr_field("nixBundlePath", d.nix_bundle_path),
+            jstr_field("locationLabel", d.location_label),
+        ]
+        parts.push("{${std.text.join(f, ",")}}")
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn encode_migratable_apps_json_compact(items: Vec<StandaloneAppCandidate>) -> str {
+    let parts: Vec<str> = []
+    for c in items {
+        let f: Vec<str> = [
+            jstr_field("appName", c.app_name),
+            jstr_field("bundlePath", c.bundle_path),
+            jstr_field("locationLabel", c.location_label),
+            jstr_field("catalogAttr", c.catalog_attr),
+            jstr_field("catalogName", c.catalog_name),
+            jstr_field("summary", c.summary),
+        ]
+        parts.push("{${std.text.join(f, ",")}}")
+    }
+    "[${std.text.join(parts, ",")}]"
 }
 
 pub fn encode_check_result_json_compact(res: CheckResult) -> str {

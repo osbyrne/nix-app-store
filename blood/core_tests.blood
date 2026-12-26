@@ -579,3 +579,75 @@ test "linux flake generation, github asset selection, and systemd units" {
     assert svc.contains("ExecStart=\"/nix/store/abc-nix-app-store/bin/nix-app-store-core\" --check")
     assert tmr.contains("OnUnitActiveSec=86400s")
 }
+
+test "manifest entry matching handles hyphenated and space-separated variants" {
+    let manifest = StoreManifest {
+        apps: [
+            StoreAppEntry {
+                id: "flake:github:osbyrne/gotham#default"
+                name: "Gotham"
+                kind: .Flake
+                flake_url: "github:osbyrne/gotham"
+                output_attr: "default"
+                input_name: "app_osbyrne_gotham"
+            },
+            StoreAppEntry {
+                id: "flake:github:osbyrne/macclean#default"
+                name: "MacClean"
+                kind: .Flake
+                flake_url: "github:osbyrne/macclean"
+                output_attr: "default"
+                input_name: "app_osbyrne_macclean"
+            },
+        ]
+    }
+    let g1 = match_manifest_entry("gotham-blood", manifest)
+    assert g1 is .Some(e) && e.id == "flake:github:osbyrne/gotham#default"
+    let g2 = match_manifest_entry("Gotham Blood", manifest)
+    assert g2 is .Some(e) && e.id == "flake:github:osbyrne/gotham#default"
+    let m1 = match_manifest_entry("macclean", manifest)
+    assert m1 is .Some(e) && e.id == "flake:github:osbyrne/macclean#default"
+}
+
+test "APFS sync migrates legacy symlink to flat cloned directory and cleans stale apps" {
+    if std.os.linux() { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-apfs-")?
+        let root = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let store_app_a = "$root/fake-store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-alpha-1.0.0/Applications/Alpha.app"
+        let store_app_b = "$root/fake-store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-beta-2.0.0/Applications/Beta.app"
+        std.sys.Fs.make_dir_all("$store_app_a/Contents")?
+        std.sys.Fs.make_dir_all("$store_app_b/Contents")?
+        let plist = std.bytes.of_str("plist")
+        std.sys.Fs.write_atomic("$store_app_a/Contents/Info.plist", plist.view_of())?
+        std.sys.Fs.write_atomic("$store_app_b/Contents/Info.plist", plist.view_of())?
+
+        let gc_root = "$root/gc-root"
+        std.sys.Fs.make_dir_all("$gc_root/Applications")?
+        std.sys.Fs.symlink(store_app_a, "$gc_root/Applications/Alpha.app")?
+        std.sys.Fs.symlink(store_app_b, "$gc_root/Applications/Beta.app")?
+
+        let apps_dir = "$root/Nix App Store Apps"
+        // Start with a legacy symlink pointing to gc_root
+        std.sys.Fs.symlink(gc_root, apps_dir)?
+        sync_macos_user_applications(gc_root, apps_dir, .Silent)?
+
+        let dir_stat = std.sys.Fs.lstat(apps_dir)?
+        assert dir_stat.kind is .Dir
+        let a_stat = std.sys.Fs.lstat("$apps_dir/Alpha.app")?
+        assert a_stat.kind is .Dir
+        let b_stat = std.sys.Fs.lstat("$apps_dir/Beta.app")?
+        assert b_stat.kind is .Dir
+        let idx = load_managed_apps_index(apps_dir)
+        assert idx.get_cloned("Alpha.app").is_some()
+        assert idx.get_cloned("Beta.app").is_some()
+
+        // Remove Beta from gc_root and re-sync: stale Beta.app should be cleaned up
+        std.sys.Fs.remove("$gc_root/Applications/Beta.app")?
+        sync_macos_user_applications(gc_root, apps_dir, .Silent)?
+        assert file_exists("$apps_dir/Alpha.app/Contents/Info.plist")
+        assert !file_exists("$apps_dir/Beta.app")
+    }
+}

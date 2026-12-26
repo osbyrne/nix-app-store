@@ -7,6 +7,7 @@ final class AppIconStore {
     static let shared = AppIconStore()
 
     private let memoryCache = NSCache<NSString, NSImage>()
+    private let bundleIconCache = NSCache<NSString, NSImage>()
     private var failedKeys = Set<String>()
     private var inFlight: [String: Task<NSImage?, Never>] = [:]
     private let cacheDirectory: URL
@@ -15,6 +16,7 @@ final class AppIconStore {
 
     private init() {
         memoryCache.countLimit = 256
+        bundleIconCache.countLimit = 256
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         cacheDirectory = base
@@ -27,6 +29,17 @@ final class AppIconStore {
         config.timeoutIntervalForResource = 12
         config.httpMaximumConnectionsPerHost = 8
         session = URLSession(configuration: config)
+    }
+
+    func bundleIcon(forPath path: String) -> NSImage {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let key = resolved as NSString
+        if let hit = bundleIconCache.object(forKey: key) {
+            return hit
+        }
+        let icon = NSWorkspace.shared.icon(forFile: resolved)
+        bundleIconCache.setObject(icon, forKey: key)
+        return icon
     }
 
     func cachedImage(for key: String) -> NSImage? {
@@ -63,7 +76,7 @@ final class AppIconStore {
                 for raw in urls {
                     guard let url = URL(string: raw) else { continue }
                     var request = URLRequest(url: url)
-                    request.setValue("NixAppStore/0.8", forHTTPHeaderField: "User-Agent")
+                    request.setValue("NixAppStore/0.9", forHTTPHeaderField: "User-Agent")
                     do {
                         let (data, response) = try await urlSession.data(for: request)
                         guard let http = response as? HTTPURLResponse,
@@ -131,7 +144,7 @@ struct AppIconView: View {
     var body: some View {
         Group {
             if let path = bundlePath {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: path))
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)

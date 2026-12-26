@@ -8,12 +8,14 @@ final class StoreViewModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var defaultHostName: String = "mac"
-    @Published var appVersion: String = "0.8.0"
+    @Published var appVersion: String = "0.9.0"
     @Published var envStatus = EnvironmentStatus()
     @Published var manifest = StoreManifest()
     @Published var externalSources: [ExternalPackageSource] = []
     @Published var checkResult: CheckResult?
     @Published var installedBundles: [String: String] = [:]
+    @Published var duplicates: [DuplicateAppInfo] = []
+    @Published var migratableStandaloneApps: [StandaloneAppCandidate] = []
     @Published var curatedApps: [CatalogApp] = []
     @Published var selfBundlePath: String = ""
     @Published var isNixManagedSelf: Bool = false
@@ -21,6 +23,8 @@ final class StoreViewModel: ObservableObject {
 
     @Published var storeUpdate = StoreSelfUpdateState()
     @Published var phase: StorePhase = .idle
+    @Published var activeTargetID: String?
+    @Published var latestLogLine: String = ""
     @Published var logs: [String] = []
 
     // Discover & search
@@ -33,6 +37,9 @@ final class StoreViewModel: ObservableObject {
     // Modals & sheets
     @Published var pendingInstallRequest: InstallRequest?
     @Published var pendingRemovalEntry: StoreAppEntry?
+    @Published var pendingMoveToApplications: MoveToApplicationsRequest?
+    @Published var pendingKeepStandalone: DuplicateAppInfo?
+    @Published var pendingMigrateToNix: StandaloneAppCandidate?
     @Published var pendingExternalSourceRemoval: ExternalPackageSource?
     @Published var showCustomFlakeSheet: Bool = false
     @Published var showExternalSourceSheet: Bool = false
@@ -78,6 +85,7 @@ final class StoreViewModel: ObservableObject {
     func appendLog(_ line: String) {
         let cleaned = line.trimmingCharacters(in: .newlines)
         guard !cleaned.isEmpty else { return }
+        latestLogLine = cleaned
         let ts = Self.timeFormatter.string(from: Date())
         logs.append("[\(ts)] \(cleaned)")
         if logs.count > 1500 {
@@ -87,6 +95,7 @@ final class StoreViewModel: ObservableObject {
 
     func clearLogs() {
         logs.removeAll()
+        latestLogLine = ""
     }
 
     func dismissPhase() {
@@ -116,13 +125,15 @@ final class StoreViewModel: ObservableObject {
         manifest = state.manifest
         externalSources = state.externalCatalog.sources
         installedBundles = state.installedBundles
+        duplicates = state.duplicates ?? []
+        migratableStandaloneApps = state.migratableStandaloneApps ?? []
         selfBundlePath = state.selfBundlePath
         isNixManagedSelf = state.isNixManagedSelf
         dotfilesSnippet = state.dotfilesSnippet
         if let curated = state.curatedApps {
             curatedApps = curated
         }
-        if initial, let cached = state.checkResult {
+        if let cached = state.checkResult {
             checkResult = cached
         }
         updateDockBadge()
@@ -152,16 +163,20 @@ final class StoreViewModel: ObservableObject {
 
     func refreshLocalState() {
         Task {
-            do {
-                let (state, _) = try await core.callDecoded(
-                    CoreStatePayload.self,
-                    op: "refresh_local",
-                    params: ["config": configDict()]
-                )
-                applyStatePayload(state, initial: false)
-            } catch {
-                appendLog("Refresh failed: \(error.localizedDescription)")
-            }
+            await refreshLocalStateAsync()
+        }
+    }
+
+    func refreshLocalStateAsync() async {
+        do {
+            let (state, _) = try await core.callDecoded(
+                CoreStatePayload.self,
+                op: "refresh_local",
+                params: ["config": configDict()]
+            )
+            applyStatePayload(state, initial: false)
+        } catch {
+            appendLog("Refresh failed: \(error.localizedDescription)")
         }
     }
 
@@ -199,12 +214,22 @@ final class StoreViewModel: ObservableObject {
         return false
     }
 
-    func bundlePath(forAttr attr: String, name: String? = nil) -> String? {
+    func bundlePath(forAttr attr: String, name: String? = nil, flakeUrl: String? = nil) -> String? {
         let leaf = attr.components(separatedBy: ".").last ?? attr
         let stripped = leaf
             .replacingOccurrences(of: "-bin", with: "")
             .replacingOccurrences(of: "-desktop", with: "")
             .replacingOccurrences(of: "-macos", with: "")
+
+        var repoLeaf = ""
+        if let flakeUrl, !flakeUrl.isEmpty {
+            let withoutFragment = flakeUrl.components(separatedBy: "#").first ?? flakeUrl
+            let withoutQuery = withoutFragment.components(separatedBy: "?").first ?? withoutFragment
+            let slashParts = withoutQuery.split(separator: "/")
+            if slashParts.count >= 2, let last = slashParts.last {
+                repoLeaf = String(last)
+            }
+        }
 
         let candidates = [
             attr,
@@ -213,12 +238,33 @@ final class StoreViewModel: ObservableObject {
             leaf.lowercased(),
             stripped,
             stripped.lowercased(),
-            name?.lowercased() ?? ""
+            name ?? "",
+            name?.lowercased() ?? "",
+            repoLeaf,
+            repoLeaf.lowercased()
         ].filter { !$0.isEmpty }
 
         for key in candidates {
             if let path = installedBundles[key] {
                 return path
+            }
+        }
+
+        let lowerCandidates = Array(Set(candidates.map { $0.lowercased() })).sorted()
+        let sortedKeys = installedBundles.keys.sorted { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count < rhs.count }
+            return lhs < rhs
+        }
+        for cand in lowerCandidates where cand.count >= 3 {
+            for key in sortedKeys {
+                let lowerKey = key.lowercased()
+                if lowerKey.hasPrefix("\(cand)-")
+                    || lowerKey.hasPrefix("\(cand) ")
+                    || cand.hasPrefix("\(lowerKey)-")
+                    || cand.hasPrefix("\(lowerKey) ")
+                {
+                    return installedBundles[key]
+                }
             }
         }
         return nil
@@ -409,6 +455,144 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
+    func trashDuplicate(_ dup: DuplicateAppInfo) {
+        guard !isBusy else { return }
+        phase = .removing("duplicate \(dup.appName)")
+        activeTargetID = dup.manifestEntryID
+        appendLog("Moving duplicate \(dup.standalonePath) to Trash...")
+
+        Task {
+            defer { activeTargetID = nil }
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "trash_duplicate",
+                    params: ["config": configDict(), "path": dup.standalonePath]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Trash duplicate failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+        }
+    }
+
+    func trashAllDuplicates() {
+        guard !isBusy, !duplicates.isEmpty else { return }
+        phase = .removing("duplicate apps")
+        appendLog("Moving \(duplicates.count) duplicate standalone app(s) to Trash...")
+
+        Task {
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "trash_all_duplicates",
+                    params: ["config": configDict()]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Trash duplicates failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+        }
+    }
+
+    func confirmMoveToApplications(_ request: MoveToApplicationsRequest) {
+        guard !isBusy else { return }
+        pendingMoveToApplications = nil
+        phase = .updating(request.entry.name)
+        activeTargetID = request.entry.id
+        appendLog("Moving \(request.entry.name) to /Applications and removing from Nix App Store...")
+
+        Task {
+            defer { activeTargetID = nil }
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "move_app_to_applications",
+                    params: [
+                        "config": configDict(),
+                        "id": request.entry.id,
+                        "bundlePath": request.bundlePath
+                    ]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Move to /Applications failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+        }
+    }
+
+    func confirmKeepStandalone(_ dup: DuplicateAppInfo) {
+        guard !isBusy else { return }
+        pendingKeepStandalone = nil
+        phase = .removing(dup.appName)
+        activeTargetID = dup.manifestEntryID
+        appendLog("Keeping \(dup.standalonePath) and removing \(dup.appName) from Nix App Store...")
+
+        Task {
+            defer { activeTargetID = nil }
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "keep_standalone_app",
+                    params: [
+                        "config": configDict(),
+                        "id": dup.manifestEntryID
+                    ]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Keep standalone failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+        }
+    }
+
+    func confirmMigrateStandaloneToNix(_ candidate: StandaloneAppCandidate) {
+        guard !isBusy else { return }
+        pendingMigrateToNix = nil
+        phase = .installing(candidate.catalogName)
+        activeTargetID = candidate.id
+        appendLog("Moving \(candidate.appName) (\(candidate.bundlePath)) into Nix App Store...")
+
+        Task {
+            defer { activeTargetID = nil }
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "migrate_standalone_to_nix",
+                    params: [
+                        "config": configDict(),
+                        "nixpkgsAttr": candidate.catalogAttr,
+                        "displayName": candidate.catalogName,
+                        "standalonePath": candidate.bundlePath,
+                        "description": candidate.summary
+                    ]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+                await NotificationManager.shared.notifyOperationFinished(
+                    title: "Moved \(candidate.catalogName) to Nix App Store",
+                    message: "\(candidate.catalogName) is now managed by Nix and the old standalone copy was moved to Trash."
+                )
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Migration to Nix failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+        }
+    }
+
     func checkStoreUpdate() {
         guard !storeUpdate.checking, !isBusy else { return }
         storeUpdate.checking = true
@@ -484,6 +668,8 @@ final class StoreViewModel: ObservableObject {
         guard !isBusy else { return }
         checkStoreUpdate()
         phase = .checking
+        activeTargetID = nil
+        latestLogLine = "Checking for updates in \(config.flakePath)..."
         appendLog("Checking for updates in \(config.flakePath)...")
 
         Task {
@@ -495,7 +681,7 @@ final class StoreViewModel: ObservableObject {
                 )
                 checkResult = result
                 updateDockBadge()
-                refreshLocalState()
+                await refreshLocalStateAsync()
                 phase = .idle
                 if result.hasAnyUpdate {
                     appendLog("Found \(result.totalUpdateCount) package update(s).")
@@ -512,10 +698,12 @@ final class StoreViewModel: ObservableObject {
     func updateAll() {
         guard !isBusy else { return }
         phase = .updating("all apps")
+        activeTargetID = "all"
         appendLog("Starting Update All...")
 
         let extIDs = checkResult?.externalSources.filter(\.hasAnyUpdate).map(\.sourceID) ?? []
         Task {
+            defer { activeTargetID = nil }
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -524,7 +712,7 @@ final class StoreViewModel: ObservableObject {
                 )
                 checkResult = refreshed
                 updateDockBadge()
-                refreshLocalState()
+                await refreshLocalStateAsync()
                 phase = .succeeded(msg)
                 await NotificationManager.shared.notifyOperationFinished(
                     title: "Nix App Store update complete",
@@ -541,12 +729,14 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
-    func updateSingleInput(_ inputName: String, displayName: String, isStore: Bool = false) {
+    func updateSingleInput(_ inputName: String, displayName: String, targetID: String? = nil, isStore: Bool = false) {
         guard !isBusy else { return }
         phase = .updating(displayName)
+        activeTargetID = targetID ?? inputName
         appendLog("Updating \(displayName) (input: \(inputName))...")
 
         Task {
+            defer { activeTargetID = nil }
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -555,7 +745,7 @@ final class StoreViewModel: ObservableObject {
                 )
                 checkResult = refreshed
                 updateDockBadge()
-                refreshLocalState()
+                await refreshLocalStateAsync()
                 if isStore {
                     storeUpdate.action = nil
                     storeUpdate.message = "Nix configuration applied. Reopen the store from Nix Apps."
@@ -571,9 +761,11 @@ final class StoreViewModel: ObservableObject {
     func updateGithubApp(entryID: String, displayName: String) {
         guard !isBusy else { return }
         phase = .updating(displayName)
+        activeTargetID = entryID
         appendLog("Updating GitHub release app \(displayName)...")
 
         Task {
+            defer { activeTargetID = nil }
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -582,7 +774,7 @@ final class StoreViewModel: ObservableObject {
                 )
                 checkResult = refreshed
                 updateDockBadge()
-                refreshLocalState()
+                await refreshLocalStateAsync()
                 phase = .succeeded(msg)
             } catch {
                 phase = .failed(error.localizedDescription)
@@ -639,9 +831,11 @@ final class StoreViewModel: ObservableObject {
     func updateExternalSource(_ source: ExternalPackageSource) {
         guard !isBusy else { return }
         phase = .updating(source.name)
+        activeTargetID = source.id
         appendLog("Updating external source \(source.name)...")
 
         Task {
+            defer { activeTargetID = nil }
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -650,7 +844,7 @@ final class StoreViewModel: ObservableObject {
                 )
                 checkResult = refreshed
                 updateDockBadge()
-                refreshLocalState()
+                await refreshLocalStateAsync()
                 phase = .succeeded(msg)
                 await NotificationManager.shared.notifyOperationFinished(
                     title: "Updated \(source.name)",

@@ -180,6 +180,34 @@ struct ExternalSourceCheckResult: Codable, Identifiable, Equatable {
     }
 }
 
+struct DuplicateAppInfo: Codable, Identifiable, Equatable {
+    var manifestEntryID: String
+    var appName: String
+    var standalonePath: String
+    var nixBundlePath: String
+    var locationLabel: String
+
+    var id: String { "\(manifestEntryID):\(standalonePath)" }
+}
+
+struct StandaloneAppCandidate: Codable, Identifiable, Equatable {
+    var appName: String
+    var bundlePath: String
+    var locationLabel: String
+    var catalogAttr: String
+    var catalogName: String
+    var summary: String
+
+    var id: String { "\(catalogAttr):\(bundlePath)" }
+}
+
+struct MoveToApplicationsRequest: Identifiable, Equatable {
+    var entry: StoreAppEntry
+    var bundlePath: String
+
+    var id: String { entry.id }
+}
+
 struct AppUpdateItem: Codable, Identifiable, Equatable {
     var pname: String
     var currentVersion: String
@@ -278,7 +306,7 @@ enum StoreUpdateAction: Equatable {
 }
 
 struct StoreSelfUpdateState: Equatable {
-    var current: String = "0.8.0"
+    var current: String = "0.9.0"
     var channel: String = "github"
     var action: StoreUpdateAction? = nil
     var message: String = "Check for app updates"
@@ -295,6 +323,8 @@ struct CoreStatePayload: Codable {
     var manifest: StoreManifest
     var externalCatalog: ExternalSourceCatalog
     var installedBundles: [String: String]
+    var duplicates: [DuplicateAppInfo]?
+    var migratableStandaloneApps: [StandaloneAppCandidate]?
     var selfBundlePath: String
     var isNixManagedSelf: Bool
     var dotfilesSnippet: String
