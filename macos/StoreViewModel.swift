@@ -8,7 +8,7 @@ final class StoreViewModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var defaultHostName: String = "mac"
-    @Published var appVersion: String = "0.9.0"
+    @Published var appVersion: String = "0.9.1"
     @Published var envStatus = EnvironmentStatus()
     @Published var manifest = StoreManifest()
     @Published var externalSources: [ExternalPackageSource] = []
@@ -652,7 +652,11 @@ final class StoreViewModel: ObservableObject {
                 do {
                     _ = try await core.call(
                         op: "apply_store_update",
-                        params: ["config": configDict(), "version": version]
+                        params: [
+                            "config": configDict(),
+                            "version": version,
+                            "parentPid": Int(ProcessInfo.processInfo.processIdentifier),
+                        ]
                     )
                     core.shutdown()
                     NSApp.terminate(nil)

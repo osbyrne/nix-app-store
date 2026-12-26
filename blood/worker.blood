@@ -1,6 +1,6 @@
 namespace nix_app_store
 
-pub const APP_VERSION: str = "0.9.0"
+pub const APP_VERSION: str = "0.9.1"
 pub const UPDATER_REPOSITORY: str = "osbyrne/nix-app-store"
 pub const UPDATER_DMG_PATTERN: str = "NixAppStore-{version}-macos-arm64.dmg"
 
@@ -146,6 +146,7 @@ pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateI
 fn call_store_updater(
     config: AppConfig,
     approved_version: str,
+    parent_pid: u64,
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } fails { OpError } {
     let self_exe = try { std.sys.Process.self_path()? } catch { _ => "" }
     let resolved_exe = try { std.sys.Fs.resolve(self_exe)? } catch { _ => self_exe.clone() }
@@ -168,6 +169,9 @@ fn call_store_updater(
     ]
     if !approved_version.is_empty() {
         fields.push(jstr_field("version", approved_version))
+        if parent_pid >= 2u64 {
+            fields.push("\"pid\":$parent_pid")
+        }
     }
     let req_json = "{${std.text.join(fields, ",")}}"
     let reply = mac_bridge_updater_call(req_json)
@@ -560,7 +564,7 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
     }
 
     if op == "check_store_update" {
-        let reply = try { call_store_updater(cfg, "")? } catch {
+        let reply = try { call_store_updater(cfg, "", 0u64)? } catch {
             e => { emit_worker_err(op, req_id, e.message); return }
         }
         emit_worker_ok(op, req_id, "Checked Nix App Store updates.", reply)
@@ -569,7 +573,8 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
 
     if op == "apply_store_update" {
         let ver = jstr(req, "version")
-        let reply = try { call_store_updater(cfg, ver)? } catch {
+        let parent_pid = ju64(req, "parentPid", 0u64)
+        let reply = try { call_store_updater(cfg, ver, parent_pid)? } catch {
             e => { emit_worker_err(op, req_id, e.message); return }
         }
         emit_worker_ok(op, req_id, "Restarting to finish update to $ver.", reply)

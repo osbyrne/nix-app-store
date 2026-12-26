@@ -9,7 +9,7 @@
   updater,
 }:
 let
-  version = "0.9.0";
+  version = "0.9.1";
   helper = callPackage updater { inherit blood; };
   core = stdenv.mkDerivation {
     pname = "nix-app-store-core";
