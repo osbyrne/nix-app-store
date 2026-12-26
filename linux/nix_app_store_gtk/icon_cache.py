@@ -119,7 +119,7 @@ class IconCache:
                 continue
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "NixAppStore/0.7"},
+                headers={"User-Agent": "NixAppStore/0.8"},
             )
             try:
                 with urllib.request.urlopen(req, timeout=8) as resp:
