@@ -30,9 +30,6 @@ if [ -z "$blood_bin" ]; then
   blood_bin="$sdk/blood"
 fi
 
-# Preserve cargo path before prioritizing Apple's /usr/bin clang.
-cargo_bin=$(command -v cargo 2>/dev/null || true)
-
 unset DEVELOPER_DIR SDKROOT CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH NIX_CFLAGS_COMPILE NIX_LDFLAGS MACOSX_DEPLOYMENT_TARGET CC CXX
 export PATH="$(dirname "$blood_bin"):/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export BLOOD_CC=/usr/bin/clang
@@ -89,9 +86,9 @@ updater_rev=$(awk '
   in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
 ' "$root/flake.lock")
 updater_dylib="$root/target/libmac_app_updater-${updater_rev:-local}.dylib"
-if [ ! -f "$updater_dylib" ] && [ -n "$updater_rev" ] && [ -n "$cargo_bin" ]; then
+if [ ! -f "$updater_dylib" ] && [ -n "$updater_rev" ]; then
   updater_src="$root/target/mac-app-updater-$updater_rev"
-  if [ ! -f "$updater_src/Cargo.toml" ]; then
+  if [ ! -f "$updater_src/package.blood" ]; then
     mkdir -p "$root/target"
     tmp_upd=$(mktemp -d "$root/target/updater.XXXXXX")
     curl -fsSL "https://github.com/osbyrne/mac-app-updater/archive/$updater_rev.tar.gz" -o "$tmp_upd/updater.tar.gz"
@@ -100,18 +97,11 @@ if [ ! -f "$updater_dylib" ] && [ -n "$updater_rev" ] && [ -n "$cargo_bin" ]; th
     mv "$tmp_upd/mac-app-updater-$updater_rev" "$updater_src"
     rmdir "$tmp_upd"
   fi
-  (cd "$updater_src" && PATH="$(dirname "$cargo_bin"):$PATH" "$cargo_bin" build --locked --release --lib --target-dir "$root/target/mac-app-updater-build")
-  if [ -f "$root/target/mac-app-updater-build/release/libmac_app_updater.dylib" ]; then
-    cp "$root/target/mac-app-updater-build/release/libmac_app_updater.dylib" "$updater_dylib"
-  fi
+  BLOOD_BIN="$blood_bin" "$updater_src/build-library.sh" "$updater_dylib"
 fi
 if [ -f "$updater_dylib" ]; then
   cp "$updater_dylib" "$fw/libmac_app_updater.dylib"
   chmod u+w "$fw/libmac_app_updater.dylib"
-  iconv_upd=$(otool -L "$fw/libmac_app_updater.dylib" | awk '/nix\/store.*libiconv\.2\.dylib/ {print $1}')
-  if [ -n "$iconv_upd" ]; then
-    install_name_tool -change "$iconv_upd" /usr/lib/libiconv.2.dylib "$fw/libmac_app_updater.dylib"
-  fi
   codesign --force --sign - "$fw/libmac_app_updater.dylib"
 fi
 

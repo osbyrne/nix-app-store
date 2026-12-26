@@ -1,8 +1,8 @@
 {
   lib,
   stdenv,
+  callPackage,
   swift,
-  rustPlatform,
   darwin,
   runCommand,
   blood,
@@ -10,19 +10,7 @@
 }:
 let
   version = "0.7.0";
-  helper = rustPlatform.buildRustPackage {
-    pname = "mac-app-updater";
-    version = "0.1.0";
-    src = updater;
-    cargoBuildFlags = [ "--lib" ];
-    # The CryptoKit interoperability test uses the host Xcode toolchain.
-    checkFlags = [ "--skip=cryptokit_signatures_interoperate_and_are_isolated_per_app" ];
-    installPhase = ''
-      mkdir -p "$out/lib"
-      cp target/*/release/libmac_app_updater.dylib "$out/lib/"
-    '';
-    cargoLock.lockFile = "${updater}/Cargo.lock";
-  };
+  helper = callPackage updater { inherit blood; };
   core = stdenv.mkDerivation {
     pname = "nix-app-store-core";
     inherit version;
