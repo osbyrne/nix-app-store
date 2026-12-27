@@ -13,10 +13,13 @@ struct NixAppStoreApp: App {
     var body: some Scene {
         Window("Nix App Store", id: "store") {
             ContentView(viewModel: viewModel)
+                .background(SeamlessWindowConfigurator())
                 .onAppear {
                     appDelegate.bind(viewModel: viewModel)
                 }
         }
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unified)
         .defaultSize(width: 980, height: 680)
         .commands {
             CommandGroup(replacing: .newItem) {

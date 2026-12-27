@@ -7,15 +7,17 @@ struct ContentView: View {
         NavigationSplitView {
             sidebarView
         } detail: {
-            VStack(spacing: 0) {
-                if viewModel.selectedTab != .setup, viewModel.phase != .idle {
-                    transientActivityBanner
-                    Divider()
+            detailView
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if viewModel.selectedTab != .setup, viewModel.phase != .idle {
+                        VStack(spacing: 0) {
+                            transientActivityBanner
+                            Divider()
+                        }
+                    }
                 }
-                detailView
-            }
         }
-        .frame(minWidth: 840, minHeight: 560)
+        .frame(minWidth: 860, minHeight: 580)
         .sheet(item: $viewModel.pendingInstallRequest) { request in
             InstallConfirmationSheet(
                 request: request,
@@ -151,28 +153,43 @@ struct ContentView: View {
     }
 
     private var sidebarView: some View {
-        List(StoreSidebarTab.allCases, selection: $viewModel.selectedTab) { tab in
-            HStack {
-                Label(tab.rawValue, systemImage: tab.symbolName)
-                Spacer()
-                if tab == .updates && viewModel.updatesCount > 0 {
-                    Text("\(viewModel.updatesCount)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor)
-                        .foregroundColor(.white)
-                        .clipShape(Capsule())
+        List(selection: $viewModel.selectedTab) {
+            Section {
+                ForEach(StoreSidebarTab.allCases) { tab in
+                    HStack(spacing: 10) {
+                        Image(systemName: tab.symbolName)
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 22, alignment: .center)
+                            .foregroundColor(viewModel.selectedTab == tab ? .white : .accentColor)
+                        Text(tab.rawValue)
+                            .font(.system(size: 14.5, weight: viewModel.selectedTab == tab ? .semibold : .medium))
+                        Spacer()
+                        if tab == .updates && viewModel.updatesCount > 0 {
+                            Text("\(viewModel.updatesCount)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(viewModel.selectedTab == tab ? Color.white.opacity(0.24) : Color.accentColor)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                        if tab == .setup && !viewModel.envStatus.isReady {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundColor(viewModel.selectedTab == tab ? .white : .orange)
+                                .font(.caption)
+                        }
+                    }
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 4)
+                    .tag(tab)
                 }
-                if tab == .setup && !viewModel.envStatus.isReady {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundColor(.orange)
-                        .font(.caption)
-                }
+            } header: {
+                Divider()
+                    .padding(.bottom, 6)
             }
-            .tag(tab)
         }
         .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 38)
         .searchable(text: $viewModel.searchQuery, placement: .sidebar, prompt: "Search")
         .onSubmit(of: .search) {
             if !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -189,7 +206,7 @@ struct ContentView: View {
                 viewModel.selectedTab = .discover
             }
         }
-        .navigationSplitViewColumnWidth(min: 195, ideal: 220, max: 260)
+        .navigationSplitViewColumnWidth(min: 205, ideal: 228, max: 265)
     }
 
     @ViewBuilder
@@ -218,9 +235,9 @@ struct ContentView: View {
                 .font(.caption)
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 24)
         .padding(.vertical, 10)
-        .background(Color(NSColor.controlBackgroundColor))
+        .background(.bar)
     }
 }
 

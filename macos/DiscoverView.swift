@@ -100,7 +100,9 @@ struct DiscoverView: View {
                     }
                 }
             }
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
         }
     }
 
@@ -117,13 +119,33 @@ struct DiscoverView: View {
             Spacer(minLength: 12)
 
             HStack(spacing: 10) {
-                Picker("Category", selection: $viewModel.selectedCategory) {
+                Menu {
                     ForEach(appCategories, id: \.self) { category in
-                        Text(category).tag(category)
+                        Button {
+                            viewModel.selectedCategory = category
+                        } label: {
+                            if viewModel.selectedCategory == category {
+                                Label(category, systemImage: "checkmark")
+                            } else {
+                                Text(category)
+                            }
+                        }
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(viewModel.selectedCategory)
+                            .font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .foregroundColor(.primary.opacity(0.88))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6.5)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
 
                 Button {
@@ -131,6 +153,7 @@ struct DiscoverView: View {
                 } label: {
                     Label("GitHub / Flake", systemImage: "plus")
                 }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 .help("Install from a GitHub Release or Nix flake")
                 .disabled(viewModel.isBusy)
             }
@@ -153,44 +176,15 @@ struct DiscoverView: View {
             Button("Open Setup") {
                 viewModel.selectedTab = .setup
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
         }
-        .padding(12)
+        .padding(14)
         .background(Color.orange.opacity(0.1))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.orange.opacity(0.32), lineWidth: 1)
         )
-        .cornerRadius(10)
-    }
-}
-
-struct TintedCapsuleButtonStyle: ButtonStyle {
-    var tint: Color = .accentColor
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundColor(isEnabled ? tint : .secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(
-                Capsule()
-                    .fill(
-                        isEnabled
-                            ? tint.opacity(configuration.isPressed ? 0.26 : (isHovered ? 0.22 : 0.15))
-                            : Color.secondary.opacity(0.10)
-                    )
-            )
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: isHovered)
-            .onHover { hovering in
-                isHovered = hovering
-            }
+        .cornerRadius(12)
     }
 }
 

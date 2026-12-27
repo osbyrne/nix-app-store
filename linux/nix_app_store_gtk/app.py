@@ -15,6 +15,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
+from . import __version__
 from .core_client import CoreClient, CoreError, resolve_core_binary
 from .dialogs import (
     present_confirm_dialog,
@@ -79,46 +80,55 @@ class NixAppStoreWindow(Adw.ApplicationWindow):
         self.set_content(self.toast_overlay)
 
         self.split = Adw.NavigationSplitView()
-        self.split.set_min_sidebar_width(210)
-        self.split.set_max_sidebar_width(265)
+        self.split.set_min_sidebar_width(215)
+        self.split.set_max_sidebar_width(268)
         self.toast_overlay.set_child(self.split)
 
-        # --- Sidebar (Search bar on top + navigation list) ---
+        # --- Sidebar (Search bar on top + subtle divider + spacious navigation list) ---
         sidebar_toolbar = Adw.ToolbarView()
+        if hasattr(sidebar_toolbar, "set_top_bar_style"):
+            sidebar_toolbar.set_top_bar_style(Adw.ToolbarStyle.FLAT)
         sidebar_header = Adw.HeaderBar()
         sidebar_header.set_show_title(False)
         sidebar_toolbar.add_top_bar(sidebar_header)
 
-        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        sidebar_box.set_margin_start(10)
-        sidebar_box.set_margin_end(10)
-        sidebar_box.set_margin_bottom(10)
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sidebar_box.set_margin_start(12)
+        sidebar_box.set_margin_end(12)
+        sidebar_box.set_margin_bottom(12)
 
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Search")
+        self.search_entry.add_css_class("nas-search-pill")
         self.search_entry.connect("search-changed", self._on_search_changed)
         self.search_entry.connect("activate", self._on_search_activate)
         sidebar_box.append(self.search_entry)
 
+        sidebar_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        sidebar_sep.add_css_class("nas-sidebar-divider")
+        sidebar_box.append(sidebar_sep)
+
         self.sidebar_list = Gtk.ListBox()
         self.sidebar_list.add_css_class("navigation-sidebar")
+        self.sidebar_list.add_css_class("nas-sidebar-list")
         self.sidebar_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.sidebar_list.connect("row-selected", self._on_sidebar_selected)
 
         for tab_id, label, icon_name in TABS:
             row = Gtk.ListBoxRow()
             row._nas_tab_id = tab_id  # type: ignore[attr-defined]
-            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            hbox.set_margin_top(6)
-            hbox.set_margin_bottom(6)
-            hbox.set_margin_start(6)
-            hbox.set_margin_end(6)
+            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            hbox.set_margin_top(8)
+            hbox.set_margin_bottom(8)
+            hbox.set_margin_start(8)
+            hbox.set_margin_end(8)
 
             ico = Gtk.Image.new_from_icon_name(icon_name)
-            ico.set_pixel_size(16)
+            ico.set_pixel_size(17)
             lbl = Gtk.Label(label=label)
             lbl.set_xalign(0)
             lbl.set_hexpand(True)
+            lbl.add_css_class("nas-sidebar-label")
             hbox.append(ico)
             hbox.append(lbl)
 
@@ -145,13 +155,13 @@ class NixAppStoreWindow(Adw.ApplicationWindow):
         sidebar_page = Adw.NavigationPage.new(sidebar_toolbar, "Nix App Store")
         self.split.set_sidebar(sidebar_page)
 
-        # --- Content pane ---
+        # --- Content pane (flat seamless top bar, no hard bar above scrolled pages) ---
         content_toolbar = Adw.ToolbarView()
+        if hasattr(content_toolbar, "set_top_bar_style"):
+            content_toolbar.set_top_bar_style(Adw.ToolbarStyle.FLAT)
         content_header = Adw.HeaderBar()
         content_header.set_show_title(False)
         content_toolbar.add_top_bar(content_header)
-
-        content_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
         # Transient activity banner (only shown outside Setup while busy / finished)
         self.banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -161,13 +171,14 @@ class NixAppStoreWindow(Adw.ApplicationWindow):
         self.banner_label.set_xalign(0)
         self.banner_label.set_hexpand(True)
         self.banner_dismiss = Gtk.Button(label="Dismiss")
-        self.banner_dismiss.add_css_class("flat")
+        self.banner_dismiss.add_css_class("nas-pill-neutral")
+        self.banner_dismiss.add_css_class("nas-pill-compact")
         self.banner_dismiss.connect("clicked", lambda _b: self.dismiss_phase())
         self.banner.append(self.banner_spinner)
         self.banner.append(self.banner_label)
         self.banner.append(self.banner_dismiss)
         self.banner.set_visible(False)
-        content_vbox.append(self.banner)
+        content_toolbar.add_top_bar(self.banner)
 
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)
@@ -185,8 +196,7 @@ class NixAppStoreWindow(Adw.ApplicationWindow):
         self.stack.add_named(self.updates_page, "updates")
         self.stack.add_named(self.setup_page, "setup")
 
-        content_vbox.append(self.stack)
-        content_toolbar.set_content(content_vbox)
+        content_toolbar.set_content(self.stack)
         content_page = Adw.NavigationPage.new(content_toolbar, "Discover")
         self.split.set_content(content_page)
 
@@ -378,7 +388,108 @@ class NixAppStoreWindow(Adw.ApplicationWindow):
         self.logs.clear()
         self.setup_page.refresh()
 
+    def app_version(self) -> str:
+        return __version__
+
+    def is_self_entry(self, entry: dict[str, Any]) -> bool:
+        name = str(entry.get("name") or "").lower().strip()
+        repo = str(entry.get("githubRepo") or "").lower().strip()
+        flake_url = str(entry.get("flakeUrl") or "").lower().strip()
+        attr = str(entry.get("attr") or "").lower().strip()
+        return (
+            name == "nix app store"
+            or repo == "osbyrne/nix-app-store"
+            or "nix-app-store" in flake_url
+            or attr == "nix-app-store"
+        )
+
+    def github_url_for_entry(self, entry: dict[str, Any]) -> Optional[str]:
+        repo = str(entry.get("githubRepo") or "").strip()
+        if repo:
+            return f"https://github.com/{repo}"
+        flake_url = str(entry.get("flakeUrl") or "").strip()
+        if flake_url.startswith("github:"):
+            parts = flake_url[len("github:"):].split("#", 1)[0].split("?", 1)[0].split("/")
+            if len(parts) >= 2:
+                return f"https://github.com/{parts[0]}/{parts[1]}"
+        return None
+
+    def update_item_for_entry(self, entry: dict[str, Any]) -> Optional[dict[str, Any]]:
+        res = self.check_result or {}
+        eid = str(entry.get("id") or "")
+        key = str(entry.get("attr") or entry.get("outputAttr") or entry.get("name") or "").lower()
+        for it in res.get("items") or []:
+            cur = str(it.get("currentVersion") or "")
+            avail = str(it.get("availableVersion") or "")
+            if not avail or cur == avail:
+                continue
+            if eid and str(it.get("manifestEntryID") or "") == eid:
+                return it
+            if key and str(it.get("pname") or "").lower() == key:
+                return it
+        return None
+
+    def manifest_entry_for_item(self, item: dict[str, Any]) -> Optional[dict[str, Any]]:
+        eid = str(item.get("manifestEntryID") or "")
+        pname = str(item.get("pname") or "").lower()
+        for entry in self.manifest.get("apps", []):
+            if eid and str(entry.get("id") or "") == eid:
+                return entry
+            ekey = str(entry.get("attr") or entry.get("outputAttr") or entry.get("name") or "").lower()
+            if pname and (ekey == pname or str(entry.get("name") or "").lower() == pname):
+                return entry
+        return None
+
+    def open_url(self, url: str) -> None:
+        if not url:
+            return
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        xdg = shutil.which("xdg-open")
+        if xdg:
+            subprocess.Popen([xdg, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        self.show_toast(url)
+
+    def open_path_in_editor(self, path: str) -> None:
+        expanded = str(Path(path).expanduser())
+        if not os.path.exists(expanded):
+            self.show_toast(f"Not found: {path}")
+            return
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", expanded], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        xdg = shutil.which("xdg-open")
+        if xdg:
+            subprocess.Popen([xdg, expanded], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        self.show_toast(expanded)
+
+    def reveal_path(self, path: str) -> None:
+        expanded = Path(path).expanduser()
+        if not expanded.exists():
+            self.show_toast(f"Not found: {path}")
+            return
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(expanded)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        parent = str(expanded if expanded.is_dir() else expanded.parent)
+        xdg = shutil.which("xdg-open")
+        if xdg:
+            subprocess.Popen([xdg, parent], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        self.show_toast(parent)
+
     def launch_desktop_app(self, desktop_path: str) -> None:
+        if sys.platform == "darwin" and desktop_path.endswith(".app"):
+            subprocess.Popen(
+                ["open", desktop_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return
         gio_bin = shutil.which("gio")
         if gio_bin:
             subprocess.Popen(

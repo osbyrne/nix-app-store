@@ -139,8 +139,8 @@ class DiscoverPage(Gtk.ScrolledWindow):
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
-        self.root.set_margin_top(22)
-        self.root.set_margin_bottom(24)
+        self.root.set_margin_top(12)
+        self.root.set_margin_bottom(28)
         self.root.set_margin_start(24)
         self.root.set_margin_end(24)
         self.set_child(self.root)
@@ -165,14 +165,46 @@ class DiscoverPage(Gtk.ScrolledWindow):
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         controls.set_valign(Gtk.Align.CENTER)
 
-        self.category_dropdown = Gtk.DropDown.new_from_strings(CATEGORIES)
-        self.category_dropdown.set_selected(0)
-        self.category_dropdown.connect("notify::selected", self._on_category_selected)
-        controls.append(self.category_dropdown)
+        self.category_label = Gtk.Label(label="All")
+        cat_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        cat_inner.append(self.category_label)
+        cat_chev = Gtk.Image.new_from_icon_name("pan-down-symbolic")
+        cat_chev.set_pixel_size(12)
+        cat_inner.append(cat_chev)
+
+        self.category_btn = Gtk.MenuButton()
+        self.category_btn.set_has_frame(False)
+        self.category_btn.set_child(cat_inner)
+        self.category_btn.add_css_class("nas-pill-neutral")
+        cat_pop = Gtk.Popover()
+        cat_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        cat_box.set_margin_top(4)
+        cat_box.set_margin_bottom(4)
+        cat_box.set_margin_start(4)
+        cat_box.set_margin_end(4)
+        for cat in CATEGORIES:
+            cbtn = Gtk.Button(label=cat)
+            cbtn.add_css_class("flat")
+            cbtn.set_halign(Gtk.Align.FILL)
+            if cbtn.get_child() is not None:
+                cbtn.get_child().set_halign(Gtk.Align.START)
+
+            def _pick_cat(_b: Gtk.Button, c: str = cat, pop: Gtk.Popover = cat_pop) -> None:
+                pop.popdown()
+                self.controller.set_category(c)
+
+            cbtn.connect("clicked", _pick_cat)
+            cat_box.append(cbtn)
+        cat_pop.set_child(cat_box)
+        self.category_btn.set_popover(cat_pop)
+        controls.append(self.category_btn)
 
         self.custom_btn = Gtk.Button()
+        self.custom_btn.add_css_class("nas-pill-accent")
         custom_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-        custom_inner.append(Gtk.Image.new_from_icon_name("list-add-symbolic"))
+        add_ico = Gtk.Image.new_from_icon_name("list-add-symbolic")
+        add_ico.set_pixel_size(13)
+        custom_inner.append(add_ico)
         custom_inner.append(Gtk.Label(label="GitHub / Flake"))
         self.custom_btn.set_child(custom_inner)
         self.custom_btn.set_tooltip_text("Install from a GitHub Release or Nix flake")
@@ -200,7 +232,8 @@ class DiscoverPage(Gtk.ScrolledWindow):
         warn_text.append(w1)
         warn_text.append(w2)
         open_setup = Gtk.Button(label="Open Setup")
-        open_setup.add_css_class("suggested-action")
+        open_setup.add_css_class("nas-pill-accent")
+        open_setup.add_css_class("nas-pill-compact")
         open_setup.set_valign(Gtk.Align.CENTER)
         open_setup.connect("clicked", lambda _b: self.controller.select_tab("setup"))
         self.setup_banner.append(warn_ico)
@@ -371,12 +404,9 @@ class DiscoverPage(Gtk.ScrolledWindow):
         self.custom_btn.set_sensitive(not self.controller.is_busy)
         self.setup_banner.set_visible(not self.controller.env_is_ready())
 
-        # Sync dropdown without infinite loop
+        # Sync category pill label
         cat = self.controller.selected_category
-        if cat in CATEGORIES:
-            target_idx = CATEGORIES.index(cat)
-            if self.category_dropdown.get_selected() != target_idx:
-                self.category_dropdown.set_selected(target_idx)
+        self.category_label.set_label(cat)
 
         # Search status
         if self.controller.is_searching_nixpkgs:

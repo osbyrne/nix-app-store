@@ -38,17 +38,22 @@ struct ExternalSourceSheet: View {
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Picker("Source Type", selection: $form.kind) {
-                Text("Nix Build Profile").tag(ExternalSourceKind.nixBuild)
-                Text("Flake Output").tag(ExternalSourceKind.flake)
+            PillSegmentedControl(
+                options: ExternalSourceKind.allCases,
+                selection: $form.kind
+            ) { kind in
+                switch kind {
+                case .nixBuild: return "Nix Build Profile"
+                case .flake: return "Flake Output"
+                }
             }
-            .pickerStyle(.segmented)
 
             VStack(alignment: .leading, spacing: 10) {
                 labeledField("Name", text: $form.name, prompt: "Water Tools")
                 HStack {
                     labeledField("Source Path", text: $form.sourcePath, prompt: sourcePrompt)
                     Button("Choose...") { pickSource() }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
                 }
                 if form.kind == .flake {
                     labeledField("Output Attr", text: $form.outputAttr, prompt: "packages.aarch64-darwin.my-package")
@@ -73,10 +78,11 @@ struct ExternalSourceSheet: View {
 
             HStack {
                 Button("Cancel") { dismiss() }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Add Source") { addSource() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                     .keyboardShortcut(.defaultAction)
                     .disabled(form.saving
                         || form.name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -164,7 +170,7 @@ struct ExternalSourcesSection: View {
                 } label: {
                     Label("Add External Source", systemImage: "plus")
                 }
-                .controlSize(.small)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
             }
 
             Text("Track packages from flake outputs or standalone Nix build profiles (for example a `water-tools` buildEnv). These are read-only unless you choose to update them.")
@@ -205,8 +211,9 @@ struct ExternalSourcesSection: View {
                                 viewModel.pendingExternalSourceRemoval = source
                             } label: {
                                 Image(systemName: "trash")
+                                    .font(.system(size: 13))
                             }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
                             .disabled(viewModel.isBusy)
                         }
                         .padding(8)

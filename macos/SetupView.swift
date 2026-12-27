@@ -41,7 +41,9 @@ struct SetupView: View {
                 existingDotfilesSection
                 developerOptionsSection
             }
-            .padding(20)
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
         }
         .task {
             syncFieldsFromConfig()
@@ -65,7 +67,7 @@ struct SetupView: View {
                 Button("Dismiss") {
                     viewModel.dismissPhase()
                 }
-                .controlSize(.small)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
             }
         }
         .padding(12)
@@ -79,10 +81,12 @@ struct SetupView: View {
                 Text("Mac Environment")
                     .font(.headline)
                 Spacer()
-                Button("Re-check") {
+                Button {
                     viewModel.refreshLocalState()
+                } label: {
+                    Label("Re-check", systemImage: "arrow.clockwise")
                 }
-                .controlSize(.small)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
             }
 
             statusCard(
@@ -97,7 +101,7 @@ struct SetupView: View {
                     Button("Install Determinate Nix") {
                         viewModel.installDeterminateNix()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                     .disabled(viewModel.isBusy)
                 }
             }
@@ -112,7 +116,7 @@ struct SetupView: View {
                 Button(viewModel.envStatus.darwinRebuildInstalled ? "Rebuild System" : "Bootstrap nix-darwin") {
                     viewModel.bootstrapNixDarwin()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 .disabled(viewModel.isBusy || !viewModel.envStatus.nixInstalled)
             }
 
@@ -126,7 +130,7 @@ struct SetupView: View {
                         Button("Initialize Flake") {
                             viewModel.initializeManagedFlakeOnly()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                         .disabled(viewModel.isBusy)
                     }
                     Button("Reveal in Finder") {
@@ -135,6 +139,7 @@ struct SetupView: View {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     .disabled(!FileManager.default.fileExists(atPath: viewModel.config.flakeDirectoryURL.path))
                 }
             }
@@ -150,10 +155,11 @@ struct SetupView: View {
                     Button("Test Notification") {
                         viewModel.sendTestNotification()
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     Button(viewModel.envStatus.launchAgentInstalled ? "Disable" : "Enable Daily Checks") {
                         viewModel.toggleLaunchAgent(enabled: !viewModel.envStatus.launchAgentInstalled)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: viewModel.envStatus.launchAgentInstalled ? .neutral : .accent))
                 }
             }
 
@@ -166,7 +172,7 @@ struct SetupView: View {
                     Button("Move to Nix") {
                         viewModel.showMoveToNixConfirmation = true
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                     .disabled(viewModel.isBusy)
                 }
             }
@@ -207,6 +213,7 @@ struct SetupView: View {
                     Button("Choose...") {
                         pickFlakeDirectory()
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
                 }
 
                 HStack {
@@ -221,14 +228,27 @@ struct SetupView: View {
                 HStack {
                     Text("Check Every:")
                         .frame(width: 110, alignment: .trailing)
-                    Picker("", selection: $state.editIntervalHours) {
-                        Text("6 hours").tag(6)
-                        Text("12 hours").tag(12)
-                        Text("24 hours (Daily)").tag(24)
-                        Text("7 days").tag(168)
+                    Menu {
+                        Button("6 hours") { state.editIntervalHours = 6 }
+                        Button("12 hours") { state.editIntervalHours = 12 }
+                        Button("24 hours (Daily)") { state.editIntervalHours = 24 }
+                        Button("7 days") { state.editIntervalHours = 168 }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(intervalLabel(state.editIntervalHours))
+                                .font(.system(size: 13, weight: .semibold))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .foregroundColor(.primary.opacity(0.88))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
-                    .labelsHidden()
-                    .frame(width: 180)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                     Spacer()
                 }
 
@@ -238,12 +258,13 @@ struct SetupView: View {
                     Toggle("Allow unfree macOS apps (Raycast, Obsidian, VS Code, Slack, etc.)", isOn: $state.editAllowUnfree)
                 }
 
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
                     Button("Reset to ~/.config/nix-app-store") {
                         state.editFlakePath = viewModel.defaultStorePath
                         state.editHostName = viewModel.defaultHostName
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     Button("Save Settings") {
                         var updated = viewModel.config
                         updated.flakePath = state.editFlakePath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -252,7 +273,7 @@ struct SetupView: View {
                         updated.updateCheckIntervalSeconds = state.editIntervalHours * 3600
                         viewModel.saveConfig(updated)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 }
             }
             .padding(14)
@@ -271,13 +292,16 @@ struct SetupView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                Picker("Source", selection: $state.linkTargetKind) {
-                    Text("GitHub Release").tag(StoreAppKind.githubRelease)
-                    Text("Custom Flake").tag(StoreAppKind.flake)
-                    Text("nixpkgs Package").tag(StoreAppKind.nixpkgs)
+                PillSegmentedControl(
+                    options: StoreAppKind.allCases,
+                    selection: $state.linkTargetKind
+                ) { kind in
+                    switch kind {
+                    case .githubRelease: return "GitHub Release"
+                    case .flake: return "Custom Flake"
+                    case .nixpkgs: return "nixpkgs Package"
+                    }
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 420)
 
                 HStack {
                     Text("App Name:")
@@ -321,15 +345,17 @@ struct SetupView: View {
                     Button("Copy nix-app-store:// URL") {
                         copyToPasteboard(state.generatedURL, label: "Copied URL")
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     Button("Copy HTML Button") {
                         copyToPasteboard(state.generatedHTML, label: "Copied HTML snippet")
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     Button("Test Link Now") {
                         if let url = URL(string: state.generatedURL) {
                             viewModel.handleIncomingURL(url)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
 
                     if let copiedFeedback = state.copiedFeedback {
                         Text(copiedFeedback)
@@ -362,7 +388,7 @@ struct SetupView: View {
                 Button("Copy Module Snippet") {
                     copyToPasteboard(viewModel.dotfilesSnippet, label: "Copied Nix module snippet")
                 }
-                .controlSize(.small)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
             }
             .padding(.top, 6)
         }
@@ -386,12 +412,14 @@ struct SetupView: View {
                     } label: {
                         Label("Copy Logs", systemImage: "doc.on.doc")
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
                     .disabled(viewModel.logs.isEmpty)
 
                     Button("Clear Logs") {
                         viewModel.clearLogs()
                         showDeveloperFeedback("Cleared logs")
                     }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
                     .disabled(viewModel.logs.isEmpty)
 
                     if let feedback = state.developerFeedback {
@@ -462,6 +490,16 @@ struct SetupView: View {
         .padding(12)
         .background(Color(NSColor.controlBackgroundColor))
         .cornerRadius(10)
+    }
+
+    private func intervalLabel(_ hours: Int) -> String {
+        switch hours {
+        case 6: return "6 hours"
+        case 12: return "12 hours"
+        case 24: return "24 hours (Daily)"
+        case 168: return "7 days"
+        default: return "\(hours) hours"
+        }
     }
 
     private func syncFieldsFromConfig() {

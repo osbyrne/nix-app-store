@@ -82,17 +82,18 @@ struct InstallConfirmationSheet: View {
                 .cornerRadius(8)
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
                 Button("Cancel") {
                     onCancel()
                 }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                 .keyboardShortcut(.cancelAction)
 
                 Button("Install with Nix App Store") {
                     onConfirm()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 .keyboardShortcut(.defaultAction)
             }
         }
@@ -147,17 +148,18 @@ struct CustomFlakeInstallSheet: View {
                     .foregroundColor(.red)
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
                 Button("Cancel") {
                     dismiss()
                 }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                 .keyboardShortcut(.cancelAction)
 
                 Button("Continue") {
                     submit()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 .keyboardShortcut(.defaultAction)
                 .disabled(state.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.submitting)
             }

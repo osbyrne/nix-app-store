@@ -27,10 +27,10 @@ class SetupPage(Gtk.ScrolledWindow):
         self.set_child(clamp)
 
         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
-        self.root.set_margin_top(22)
+        self.root.set_margin_top(12)
         self.root.set_margin_bottom(28)
-        self.root.set_margin_start(22)
-        self.root.set_margin_end(22)
+        self.root.set_margin_start(24)
+        self.root.set_margin_end(24)
         clamp.set_child(self.root)
 
         # Header
@@ -48,6 +48,7 @@ class SetupPage(Gtk.ScrolledWindow):
         hdr.append(tbox)
 
         self.recheck_btn = Gtk.Button(label="Re-check")
+        self.recheck_btn.add_css_class("nas-pill-neutral")
         self.recheck_btn.set_valign(Gtk.Align.CENTER)
         self.recheck_btn.connect("clicked", lambda _b: self.controller.refresh_local_state())
         hdr.append(self.recheck_btn)
@@ -67,7 +68,7 @@ class SetupPage(Gtk.ScrolledWindow):
 
         self.nix_row = Adw.ActionRow(title="Nix", subtitle="Checking...")
         self.install_nix_btn = Gtk.Button(label="Install Determinate Nix")
-        self.install_nix_btn.add_css_class("suggested-action")
+        self.install_nix_btn.add_css_class("nas-pill-accent")
         self.install_nix_btn.set_valign(Gtk.Align.CENTER)
         self.install_nix_btn.connect("clicked", lambda _b: self.controller.install_determinate_nix())
         self.nix_row.add_suffix(self.install_nix_btn)
@@ -75,7 +76,7 @@ class SetupPage(Gtk.ScrolledWindow):
 
         self.flake_row = Adw.ActionRow(title="Managed Store Flake", subtitle="Checking...")
         self.init_flake_btn = Gtk.Button(label="Initialize Flake")
-        self.init_flake_btn.add_css_class("suggested-action")
+        self.init_flake_btn.add_css_class("nas-pill-accent")
         self.init_flake_btn.set_valign(Gtk.Align.CENTER)
         self.init_flake_btn.connect("clicked", lambda _b: self.controller.init_flake())
         self.flake_row.add_suffix(self.init_flake_btn)
@@ -101,7 +102,8 @@ class SetupPage(Gtk.ScrolledWindow):
             subtitle="Sets nixpkgs.config.allowUnfree = true in the managed flake.",
         )
         save_btn = Gtk.Button(label="Save Configuration")
-        save_btn.add_css_class("suggested-action")
+        save_btn.add_css_class("nas-pill-accent")
+        save_btn.add_css_class("nas-pill-compact")
         save_btn.connect("clicked", lambda _b: self._save_config())
         self.config_group.set_header_suffix(save_btn)
         for row in (self.flake_path_row, self.host_name_row, self.nix_bin_row, self.unfree_row):
@@ -114,6 +116,8 @@ class SetupPage(Gtk.ScrolledWindow):
             description="Track flakes or standalone nix-build profiles outside apps.json.",
         )
         add_ext_btn = Gtk.Button(label="Add External Source")
+        add_ext_btn.add_css_class("nas-pill-neutral")
+        add_ext_btn.add_css_class("nas-pill-compact")
         add_ext_btn.connect("clicked", lambda _b: self.controller.open_external_source_dialog())
         self.ext_group.set_header_suffix(add_ext_btn)
         self._ext_rows: list[Gtk.Widget] = []
@@ -132,12 +136,16 @@ class SetupPage(Gtk.ScrolledWindow):
         self.link_name_row = Adw.EntryRow(title="Display Name")
         self.link_output_row = Adw.ActionRow(title="Generated URL", subtitle="Click Build Link below.")
         copy_link_btn = Gtk.Button(label="Copy")
+        copy_link_btn.add_css_class("nas-pill-neutral")
+        copy_link_btn.add_css_class("nas-pill-compact")
         copy_link_btn.set_valign(Gtk.Align.CENTER)
         copy_link_btn.connect("clicked", lambda _b: self.controller.copy_to_clipboard(self._built_url))
         self.link_output_row.add_suffix(copy_link_btn)
         self._built_url = ""
 
         build_link_btn = Gtk.Button(label="Build Link")
+        build_link_btn.add_css_class("nas-pill-accent")
+        build_link_btn.add_css_class("nas-pill-compact")
         build_link_btn.connect("clicked", lambda _b: self._build_link())
         self.link_group.set_header_suffix(build_link_btn)
         for row in (kind_row, self.link_target_row, self.link_name_row, self.link_output_row):
@@ -148,15 +156,19 @@ class SetupPage(Gtk.ScrolledWindow):
         self.dev_group = Adw.PreferencesGroup(title="Developer Options")
         dev_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.copy_logs_btn = Gtk.Button(label="Copy Logs")
+        self.copy_logs_btn.add_css_class("nas-pill-neutral")
+        self.copy_logs_btn.add_css_class("nas-pill-compact")
         self.copy_logs_btn.connect("clicked", lambda _b: self.controller.copy_logs())
         self.clear_logs_btn = Gtk.Button(label="Clear")
+        self.clear_logs_btn.add_css_class("nas-pill-neutral")
+        self.clear_logs_btn.add_css_class("nas-pill-compact")
         self.clear_logs_btn.connect("clicked", lambda _b: self.controller.clear_logs())
         dev_actions.append(self.copy_logs_btn)
         dev_actions.append(self.clear_logs_btn)
         self.dev_group.set_header_suffix(dev_actions)
 
         self.logs_expander = Adw.ExpanderRow(
-            title="Diagnostics & Command Logs",
+            title="Diagnostics &amp; Command Logs",
             subtitle="0 lines captured in this session",
         )
         log_scroll = Gtk.ScrolledWindow()
@@ -277,8 +289,10 @@ class SetupPage(Gtk.ScrolledWindow):
                 name = str(src.get("name") or src.get("id") or "Source")
                 path = str(src.get("sourcePath") or "")
                 row = Adw.ActionRow(title=name, subtitle=path)
-                rm = Gtk.Button(label="Remove")
-                rm.add_css_class("destructive-action")
+                rm = Gtk.Button()
+                rm.set_icon_name("user-trash-symbolic")
+                rm.set_tooltip_text(f"Stop tracking {name}")
+                rm.add_css_class("nas-icon-btn")
                 rm.set_valign(Gtk.Align.CENTER)
                 rm.set_sensitive(not busy)
                 rm.connect("clicked", lambda _b, s=src: self.controller.confirm_remove_external_source(s))
