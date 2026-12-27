@@ -5,9 +5,10 @@ enum PillButtonVariant {
     case accent
     case neutral
     case destructive
+    case queued
 }
 
-/// Unified Applite-style capsule button used across Discover, Installed, Updates, and Setup.
+/// Refined capsule action button with macOS 26 Liquid Glass feel and clean macOS 15 fallback.
 struct TintedCapsuleButtonStyle: ButtonStyle {
     var tint: Color = .accentColor
     var variant: PillButtonVariant = .accent
@@ -40,9 +41,13 @@ struct TintedCapsuleButtonStyle: ButtonStyle {
                     Capsule()
                         .fill(backgroundColor)
                 )
-                .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(borderColor, lineWidth: 0.75)
+                )
+                .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+                .animation(.spring(response: 0.22, dampingFraction: 0.78), value: configuration.isPressed)
+                .animation(.easeOut(duration: 0.14), value: isHovered)
                 .onHover { hovering in
                     isHovered = hovering
                 }
@@ -53,6 +58,7 @@ struct TintedCapsuleButtonStyle: ButtonStyle {
             case .accent: return tint
             case .neutral: return .primary
             case .destructive: return .red
+            case .queued: return .secondary
             }
         }
 
@@ -60,28 +66,43 @@ struct TintedCapsuleButtonStyle: ButtonStyle {
             guard isEnabled else { return .secondary }
             switch variant {
             case .accent: return tint
-            case .neutral: return .primary.opacity(0.88)
+            case .neutral: return .primary.opacity(0.9)
             case .destructive: return .red
+            case .queued: return isHovered ? .primary : .secondary
             }
         }
 
         private var backgroundColor: Color {
-            guard isEnabled else { return Color.secondary.opacity(0.10) }
+            guard isEnabled else { return Color.secondary.opacity(0.08) }
             switch variant {
             case .accent, .destructive:
-                if configuration.isPressed { return activeTint.opacity(0.28) }
+                if configuration.isPressed { return activeTint.opacity(0.30) }
                 if isHovered { return activeTint.opacity(0.24) }
-                return activeTint.opacity(0.17)
+                return activeTint.opacity(0.16)
             case .neutral:
                 if configuration.isPressed { return Color.primary.opacity(0.16) }
                 if isHovered { return Color.primary.opacity(0.12) }
-                return Color.primary.opacity(0.08)
+                return Color.primary.opacity(0.07)
+            case .queued:
+                if configuration.isPressed { return Color.primary.opacity(0.14) }
+                if isHovered { return Color.primary.opacity(0.10) }
+                return Color.secondary.opacity(0.12)
+            }
+        }
+
+        private var borderColor: Color {
+            guard isEnabled else { return Color.primary.opacity(0.05) }
+            switch variant {
+            case .accent, .destructive:
+                return activeTint.opacity(isHovered ? 0.34 : 0.20)
+            case .neutral, .queued:
+                return Color.primary.opacity(isHovered ? 0.16 : 0.10)
             }
         }
     }
 }
 
-/// Subtle icon-only button for overflow `…` or inline trash actions, matching Applite rows.
+/// Subtle icon-only button for overflow `…` or inline trash actions.
 struct SubtleIconButtonStyle: ButtonStyle {
     var tint: Color = .secondary
 
@@ -103,8 +124,8 @@ struct SubtleIconButtonStyle: ButtonStyle {
                     Circle()
                         .fill(
                             configuration.isPressed
-                                ? Color.primary.opacity(0.14)
-                                : (isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                                ? Color.primary.opacity(0.16)
+                                : (isHovered ? Color.primary.opacity(0.09) : Color.clear)
                         )
                 )
                 .contentShape(Circle())
@@ -116,7 +137,7 @@ struct SubtleIconButtonStyle: ButtonStyle {
     }
 }
 
-/// Substantial, congruent pill segmented control matching TintedCapsuleButtonStyle.
+/// Congruent capsule segmented control matching our Liquid Glass aesthetic.
 struct PillSegmentedControl<Option: Identifiable & Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
@@ -127,18 +148,25 @@ struct PillSegmentedControl<Option: Identifiable & Hashable>: View {
             ForEach(options) { option in
                 let isSelected = option == selection
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
                         selection = option
                     }
                 } label: {
                     Text(title(option))
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                         .foregroundColor(isSelected ? Color.accentColor : .secondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 5.5)
                         .background(
                             Capsule()
                                 .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    isSelected ? Color.accentColor.opacity(0.24) : Color.clear,
+                                    lineWidth: 0.75
+                                )
                         )
                         .contentShape(Capsule())
                 }
@@ -148,71 +176,109 @@ struct PillSegmentedControl<Option: Identifiable & Hashable>: View {
         .padding(3)
         .background(
             Capsule()
-                .fill(Color.primary.opacity(0.06))
+                .fill(Color.primary.opacity(0.055))
         )
         .overlay(
             Capsule()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
         )
     }
 }
 
-/// Congruent capsule search field for inline filtering.
-struct CapsuleFilterField: View {
-    let placeholder: String
-    @Binding var text: String
+// MARK: - Liquid Glass Surface Modifiers
 
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.secondary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
+extension View {
+    /// Translucent grouped surface for Settings cards and inline banners.
+    @ViewBuilder
+    func translucentSurface(cornerRadius: CGFloat = 14, tint: Color? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        self
+            .background {
+                if let tint {
+                    shape
+                        .fill(tint.opacity(0.10))
+                        .overlay(shape.fill(.ultraThinMaterial).opacity(0.45))
+                } else {
+                    shape
+                        .fill(Color.primary.opacity(0.045))
                 }
-                .buttonStyle(.plain)
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6.5)
-        .background(
-            Capsule()
-                .fill(Color.primary.opacity(0.06))
-        )
-        .overlay(
-            Capsule()
-                .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
-        )
-    }
-}
-
-/// Configures the hosting NSWindow so content scrolls smoothly under a unified translucent titlebar.
-struct SeamlessWindowConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                window.titlebarSeparatorStyle = .automatic
-                window.titleVisibility = .visible
-                window.styleMask.insert(.fullSizeContentView)
-            }
-        }
-        return view
+            .overlay(
+                shape.strokeBorder(
+                    (tint ?? Color.primary).opacity(tint != nil ? 0.28 : 0.09),
+                    lineWidth: 0.75
+                )
+            )
+            .clipShape(shape)
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            if let window = nsView.window {
-                window.titlebarSeparatorStyle = .automatic
+    /// True Liquid Glass floating surface for overlays, bottom activity pill, and interactive inputs.
+    @ViewBuilder
+    func liquidGlassSurface(cornerRadius: CGFloat = 22, interactive: Bool = false, tint: Color? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            if let tint {
+                if interactive {
+                    self.glassEffect(.regular.tint(tint).interactive(), in: shape)
+                } else {
+                    self.glassEffect(.regular.tint(tint), in: shape)
+                }
+            } else {
+                if interactive {
+                    self.glassEffect(.regular.interactive(), in: shape)
+                } else {
+                    self.glassEffect(.regular, in: shape)
+                }
             }
+        } else {
+            fallbackGlassSurface(shape: shape, tint: tint)
         }
+        #else
+        fallbackGlassSurface(shape: shape, tint: tint)
+        #endif
+    }
+
+    private func fallbackGlassSurface(shape: RoundedRectangle, tint: Color?) -> some View {
+        self
+            .background {
+                shape
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        if let tint {
+                            shape.fill(tint.opacity(0.12))
+                        }
+                    }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.28),
+                            Color.white.opacity(0.08)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+            )
+            .shadow(color: Color.black.opacity(0.22), radius: 18, x: 0, y: 8)
+    }
+
+    /// Soft edge blur beneath toolbar and bottom overlay on macOS 26+.
+    @ViewBuilder
+    func softScrollEdgeEffects() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }

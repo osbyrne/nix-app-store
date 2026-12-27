@@ -1,6 +1,6 @@
 namespace nix_app_store
 
-pub const APP_VERSION: str = "0.10.0"
+pub const APP_VERSION: str = "0.11.0"
 pub const UPDATER_REPOSITORY: str = "osbyrne/nix-app-store"
 pub const UPDATER_DMG_PATTERN: str = "NixAppStore-{version}-macos-arm64.dmg"
 
@@ -326,7 +326,9 @@ fn encode_install_request_json(r: InstallRequest) -> str {
     push_opt_str_field(mut f, "outputAttr", r.output_attr)
     push_opt_str_field(mut f, "githubRepo", r.github_repo)
     push_opt_str_field(mut f, "assetName", r.asset_name)
+    push_opt_str_field(mut f, "assetUrl", r.asset_url)
     push_opt_str_field(mut f, "assetSha256", r.asset_sha256)
+    push_opt_str_field(mut f, "releaseVersion", r.release_version)
     push_opt_str_field(mut f, "description", r.description)
     push_opt_str_field(mut f, "sourceUrl", r.source_url)
     "{${std.text.join(f, ",")}}"
@@ -556,6 +558,7 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
                 build_flake_install_url(base, out, name)
             }
             .GithubRelease => build_github_install_url(target, name)
+            .DirectDmg => ""
         }
         let html = build_landing_page_html_snippet(url, if name.is_empty() { "App" } else { name })
         let data = "{${jstr_field("url", url)},${jstr_field("html", html)}}"
@@ -599,7 +602,10 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             output_attr: jstr(req, "outputAttr")
             github_repo: jstr(req, "githubRepo")
             asset_name: jstr(req, "assetName")
+            asset_url: jstr(req, "assetUrl")
             asset_sha256: jstr(req, "assetSha256")
+            release_version: jstr(req, "releaseVersion")
+            local_dmg_path: jstr(req, "localDmgPath")
             description: jstr(req, "description")
             source_url: jstr(req, "sourceUrl")
         }
@@ -699,6 +705,42 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             e => { emit_worker_err(op, req_id, e.message); return }
         }
         emit_worker_ok(op, req_id, "Moved ${entry.name} into Nix App Store.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "batch_migrate_standalone_to_nix" {
+        let raw_items = jget(req, "items")
+        let batch: Vec<MigrateStandaloneItem> = []
+        if raw_items is .List { items } {
+            for i in 0..items.len() {
+                let it = items.get(i)
+                let attr = jstr(it, "nixpkgsAttr")
+                let display_name = jstr(it, "displayName")
+                let standalone_path = jstr(it, "standalonePath")
+                let desc = jstr(it, "description")
+                if !attr.is_empty() && !standalone_path.is_empty() {
+                    batch.push(MigrateStandaloneItem {
+                        request: InstallRequest {
+                            display_name
+                            kind: .Nixpkgs
+                            nixpkgs_attr: attr
+                            description: desc
+                        }
+                        standalone_path
+                    })
+                }
+            }
+        }
+        let migrated = try { batch_migrate_standalone_apps_to_nix(cfg, batch, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        let count = migrated.len()
+        let msg = if count == 1u64 {
+            "Moved ${migrated[0].name} into Nix App Store."
+        } else {
+            "Moved $count apps into Nix App Store."
+        }
+        emit_worker_ok(op, req_id, msg, encode_local_state_json(cfg, false))
         return
     }
 

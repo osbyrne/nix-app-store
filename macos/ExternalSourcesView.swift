@@ -216,9 +216,8 @@ struct ExternalSourcesSection: View {
                             .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
                             .disabled(viewModel.isBusy)
                         }
-                        .padding(8)
-                        .background(Color(NSColor.controlBackgroundColor))
-                        .cornerRadius(8)
+                        .padding(10)
+                        .translucentSurface(cornerRadius: 10)
                     }
                 }
             }

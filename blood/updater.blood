@@ -351,9 +351,9 @@ pub fn install_app(
     }
 
     let is_managed = is_managed_store_flake(config_flake_file(config))
-    if !is_managed && (request.kind == .Flake || request.kind == .GithubRelease) {
+    if !is_managed && (request.kind == .Flake || request.kind == .GithubRelease || request.kind == .DirectDmg) {
         fail OpError {
-            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Switch to a managed Nix App Store flake (~/.config/nix-app-store) in Setup to auto-add third-party apps, or add ${request_target_summary(request)} to your dotfiles flake manually."
+            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Switch to a managed Nix App Store flake (~/.config/nix-app-store) in Settings to auto-add third-party apps, or add ${request_target_summary(request)} to your dotfiles flake manually."
         }
     }
 
@@ -361,6 +361,7 @@ pub fn install_app(
         e => fail OpError { message: manifest_error_message(e) }
     }
 
+    let copied_local_dmg = ""
     let outcome: Result<StoreAppEntry, OpError> = try {
         let (manifest, entry) = if request.kind == .GithubRelease {
             let resolved = resolve_github_release(
@@ -371,6 +372,66 @@ pub fn install_app(
             )?
             emit_log(log, "Adding ${request.display_name} (${resolved.repo} ${resolved.tag}) to apps.json...")
             try { add_manifest_github_release(config.flake_path, request, resolved)? } catch {
+                e => fail OpError { message: manifest_error_message(e) }
+            }
+        } else if request.kind == .DirectDmg {
+            let effective_req = request.clone()
+            let trimmed_url = effective_req.asset_url.trim()
+            if trimmed_url.is_empty() {
+                let local_src = effective_req.local_dmg_path.trim()
+                if local_src.is_empty() || !file_exists(local_src) {
+                    fail OpError { message: "DMG file not found: $local_src" }
+                }
+                let raw_file = if !effective_req.asset_name.is_empty() {
+                    effective_req.asset_name.clone()
+                } else {
+                    std.path.file_name(local_src) ?? "app.dmg"
+                }
+                let safe_name = std.text.Builder.new()
+                for i in 0..raw_file.len() {
+                    let b = raw_file.byte(i)
+                    if is_ascii_alnum(b) || b == 45u8 || b == 95u8 || b == 46u8 {
+                        safe_name.push_byte(b)
+                    } else {
+                        safe_name.push_byte(45u8)
+                    }
+                }
+                let safe_file = safe_name.finish()
+                let short_sha = if effective_req.asset_sha256.len() >= 12 {
+                    effective_req.asset_sha256[0..12].clone()
+                } else {
+                    "local"
+                }
+                let dmgs_dir = std.path.join(config.flake_path, "local-dmgs")
+                try { std.sys.Fs.make_dir_all(dmgs_dir)? } catch {
+                    e => fail OpError { message: "Failed to create $dmgs_dir: ${io_err_msg(e)}" }
+                }
+                let stored_file = "$short_sha-$safe_file"
+                let dst_dmg = std.path.join(dmgs_dir, stored_file)
+                emit_log(log, "Copying $raw_file into Nix App Store flake ($stored_file)...")
+                let cp = run_capturing("/bin/cp", ["-c", local_src.clone(), dst_dmg.clone()], "", [])?
+                if cp.exit_code != 0u8 {
+                    let cp2 = run_capturing("/bin/cp", [local_src.clone(), dst_dmg.clone()], "", [])?
+                    if cp2.exit_code != 0u8 {
+                        fail OpError { message: "Failed to copy DMG into flake: ${cp2.stderr.trim()}" }
+                    }
+                }
+                copied_local_dmg = dst_dmg
+                effective_req.asset_url = "./local-dmgs/$stored_file"
+                effective_req.asset_name = raw_file
+            } else {
+                if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
+                    fail OpError { message: "Unsupported DMG URL scheme: $trimmed_url" }
+                }
+                let sha = normalize_sha256_hex(effective_req.asset_sha256)
+                if sha.is_empty() {
+                    fail OpError { message: "Invalid or missing SHA-256 hash for DMG URL." }
+                }
+                effective_req.asset_url = trimmed_url
+                effective_req.asset_sha256 = sha
+            }
+            emit_log(log, "Adding ${effective_req.display_name} (${request_target_summary(effective_req)}) to apps.json...")
+            try { add_manifest_app(config.flake_path, effective_req)? } catch {
                 e => fail OpError { message: manifest_error_message(e) }
             }
         } else {
@@ -395,6 +456,9 @@ pub fn install_app(
         .Err(err) => {
             emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
             restore_manifest_snapshot(config.flake_path, snap)
+            if !copied_local_dmg.is_empty() {
+                let _ = try { std.sys.Fs.remove(copied_local_dmg)? } catch { _ => () }
+            }
             fail err
         }
     }
@@ -427,7 +491,14 @@ pub fn remove_app(
     }
 
     match outcome {
-        .Ok(removed) => removed
+        .Ok(removed) => {
+            if removed.kind == .DirectDmg && removed.asset_url.starts_with("./local-dmgs/") {
+                let rel = removed.asset_url[2..removed.asset_url.len()].clone()
+                let local_file = std.path.join(config.flake_path, rel)
+                let _ = try { std.sys.Fs.remove(local_file)? } catch { _ => () }
+            }
+            removed
+        }
         .Err(err) => {
             emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
             restore_manifest_snapshot(config.flake_path, snap)
@@ -929,6 +1000,11 @@ pub fn move_app_to_applications(
     dst_path
 }
 
+pub struct MigrateStandaloneItem {
+    pub request: InstallRequest
+    pub standalone_path: str
+}
+
 pub fn migrate_standalone_app_to_nix(
     config: AppConfig,
     request: InstallRequest,
@@ -940,6 +1016,71 @@ pub fn migrate_standalone_app_to_nix(
     let _ = move_bundle_to_trash(validated, log)?
     emit_log(log, "Migrated ${installed.name} to Nix App Store and moved $validated to Trash.")
     installed
+}
+
+pub fn batch_migrate_standalone_apps_to_nix(
+    config: AppConfig,
+    items: Vec<MigrateStandaloneItem>,
+    log: LogTarget,
+) -> Vec<StoreAppEntry> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if items.is_empty() {
+        return []
+    }
+    let status = inspect_environment(config)
+    if !status.nix_installed {
+        fail OpError { message: "Determinate Nix is not installed. Complete Setup first." }
+    }
+    if !status.flake_exists {
+        initialize_store_flake(config, true, log)?
+    }
+
+    let validated_paths: Vec<str> = []
+    let requests: Vec<InstallRequest> = []
+    for item in items {
+        let valid_path = validate_standalone_app_path(item.standalone_path)?
+        validated_paths.push(valid_path)
+        requests.push(item.request.clone())
+    }
+
+    let is_managed = is_managed_store_flake(config_flake_file(config))
+    let snap = try { take_manifest_snapshot(config.flake_path)? } catch {
+        e => fail OpError { message: manifest_error_message(e) }
+    }
+
+    let outcome: Result<Vec<StoreAppEntry>, OpError> = try {
+        emit_log(log, "Adding ${requests.len()} app(s) to apps.json in a single batch...")
+        let (manifest, added) = try { add_manifest_apps_batch(config.flake_path, requests)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        if is_managed {
+            write_managed_flake(config, manifest, true)?
+            emit_log(log, "Updated Nix App Store flake.nix.")
+        }
+        apply_configuration(config, false, log)?
+        .Ok(added)
+    } catch {
+        e => .Err(e)
+    }
+
+    match outcome {
+        .Ok(added) => {
+            for p in validated_paths {
+                let _ = try { move_bundle_to_trash(p, log)? } catch {
+                    err => {
+                        emit_log(log, "Warning: installed via Nix, but could not trash $p: ${err.message}")
+                        ""
+                    }
+                }
+            }
+            emit_log(log, "Batch migrated ${added.len()} app(s) to Nix App Store.")
+            added
+        }
+        .Err(err) => {
+            emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after batch error...")
+            restore_manifest_snapshot(config.flake_path, snap)
+            fail err
+        }
+    }
 }
 
 pub fn sync_user_apps_now(

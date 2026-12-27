@@ -5,6 +5,7 @@ pub enum StoreAppKind {
     Nixpkgs
     Flake
     GithubRelease
+    DirectDmg
 }
 
 pub fn store_app_kind_str(kind: StoreAppKind) -> str {
@@ -12,6 +13,7 @@ pub fn store_app_kind_str(kind: StoreAppKind) -> str {
         .Nixpkgs => "nixpkgs"
         .Flake => "flake"
         .GithubRelease => "githubRelease"
+        .DirectDmg => "directDmg"
     }
 }
 
@@ -19,6 +21,7 @@ pub fn parse_store_app_kind(s: str) -> Option<StoreAppKind> {
     if s == "nixpkgs" { return .Some(.Nixpkgs) }
     if s == "flake" { return .Some(.Flake) }
     if s == "githubRelease" { return .Some(.GithubRelease) }
+    if s == "directDmg" { return .Some(.DirectDmg) }
     .None
 }
 
@@ -60,6 +63,14 @@ pub fn entry_source_summary(e: StoreAppEntry) -> str {
                 "github:$repo@${e.release_version}"
             }
         }
+        .DirectDmg => {
+            let file = if e.asset_name.is_empty() { e.name } else { e.asset_name }
+            if e.release_version.is_empty() {
+                "dmg:$file"
+            } else {
+                "dmg:$file@${e.release_version}"
+            }
+        }
     }
 }
 
@@ -78,6 +89,7 @@ pub fn entry_effective_package_key(e: StoreAppEntry) -> str {
             }
         }
         .GithubRelease => e.name.clone()
+        .DirectDmg => e.name.clone()
     }
 }
 
@@ -333,13 +345,16 @@ pub struct InstallRequest {
     pub output_attr: str = ""
     pub github_repo: str = ""
     pub asset_name: str = ""
+    pub asset_url: str = ""
     pub asset_sha256: str = ""
+    pub release_version: str = ""
+    pub local_dmg_path: str = ""
     pub description: str = ""
     pub source_url: str = ""
 }
 
 pub fn request_is_third_party_flake(req: InstallRequest) -> bool {
-    req.kind == .Flake || req.kind == .GithubRelease
+    req.kind == .Flake || req.kind == .GithubRelease || req.kind == .DirectDmg
 }
 
 pub fn request_target_summary(req: InstallRequest) -> str {
@@ -353,6 +368,15 @@ pub fn request_target_summary(req: InstallRequest) -> str {
             "${req.flake_url}#$out"
         }
         .GithubRelease => "github:${req.github_repo} (Release)"
+        .DirectDmg => {
+            if !req.asset_url.is_empty() {
+                req.asset_url.clone()
+            } else if !req.asset_name.is_empty() {
+                "dmg:${req.asset_name}"
+            } else {
+                "dmg:${req.display_name}"
+            }
+        }
     }
 }
 

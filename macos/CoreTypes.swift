@@ -35,8 +35,13 @@ enum StoreAppKind: String, Codable, CaseIterable, Identifiable {
     case githubRelease
     case flake
     case nixpkgs
+    case directDmg
 
     var id: String { rawValue }
+
+    static var linkBuilderCases: [StoreAppKind] {
+        [.githubRelease, .flake, .nixpkgs]
+    }
 }
 
 struct StoreAppEntry: Codable, Identifiable, Equatable {
@@ -70,6 +75,12 @@ struct StoreAppEntry: Codable, Identifiable, Equatable {
                 return "github:\(repo)@\(ver)"
             }
             return "github:\(repo) (Release)"
+        case .directDmg:
+            let file = (assetName?.isEmpty == false) ? assetName! : name
+            if let ver = releaseVersion, !ver.isEmpty {
+                return "dmg:\(file)@\(ver)"
+            }
+            return "dmg:\(file)"
         }
     }
 
@@ -83,7 +94,7 @@ struct StoreAppEntry: Codable, Identifiable, Equatable {
                 return out
             }
             return name
-        case .githubRelease:
+        case .githubRelease, .directDmg:
             return name
         }
     }
@@ -258,12 +269,15 @@ struct InstallRequest: Codable, Identifiable, Equatable {
     var outputAttr: String?
     var githubRepo: String?
     var assetName: String?
+    var assetUrl: String?
     var assetSha256: String?
+    var releaseVersion: String?
+    var localDmgPath: String?
     var description: String?
     var sourceUrl: String?
 
     var id: String {
-        "\(kind.rawValue):\(nixpkgsAttr ?? flakeUrl ?? githubRepo ?? displayName):\(outputAttr ?? "")"
+        "\(kind.rawValue):\(nixpkgsAttr ?? flakeUrl ?? githubRepo ?? assetUrl ?? localDmgPath ?? displayName):\(outputAttr ?? "")"
     }
 
     var resolvedTargetSummary: String {
@@ -272,11 +286,12 @@ struct InstallRequest: Codable, Identifiable, Equatable {
         case .nixpkgs: return "nixpkgs#\(nixpkgsAttr ?? displayName)"
         case .flake: return "\(flakeUrl ?? "")#\(outputAttr ?? "default")"
         case .githubRelease: return "github:\(githubRepo ?? "") (Release)"
+        case .directDmg: return assetUrl ?? assetName ?? displayName
         }
     }
 
     var resolvedIsThirdParty: Bool {
-        isThirdParty ?? (kind == .flake || kind == .githubRelease)
+        isThirdParty ?? (kind == .flake || kind == .githubRelease || kind == .directDmg)
     }
 }
 
@@ -306,7 +321,7 @@ enum StoreUpdateAction: Equatable {
 }
 
 struct StoreSelfUpdateState: Equatable {
-    var current: String = "0.10.0"
+    var current: String = "0.11.0"
     var channel: String = "github"
     var action: StoreUpdateAction? = nil
     var message: String = "Check for app updates"
@@ -353,29 +368,83 @@ enum StorePhase: Equatable {
 }
 
 enum StoreSidebarTab: String, CaseIterable, Identifiable {
-    case discover = "Discover"
-    case installed = "Installed"
-    case updates = "Updates"
-    case setup = "Setup & System"
+    case apps = "Apps"
+    case settings = "Settings"
 
     var id: String { rawValue }
 
     var symbolName: String {
         switch self {
-        case .discover: return "sparkles"
-        case .installed: return "square.stack.3d.up.fill"
-        case .updates: return "arrow.down.circle.fill"
-        case .setup: return "gearshape.2.fill"
+        case .apps: return "square.stack.3d.up.fill"
+        case .settings: return "gearshape.fill"
         }
     }
 }
 
-let appCategories: [String] = [
-    "All",
-    "Productivity",
-    "Developer Tools",
-    "Browsers",
-    "Communication",
-    "Media & Design",
-    "Utilities"
-]
+enum QueuedOperationKind: Equatable {
+    case migrateStandalone(StandaloneAppCandidate)
+    case install(InstallRequest)
+    case remove(StoreAppEntry)
+    case updateGithub(entryID: String, displayName: String)
+    case updateInput(inputName: String, displayName: String, targetID: String, isStore: Bool)
+    case updateExternal(ExternalPackageSource)
+    case updateAll
+    case checkUpdates
+    case trashDuplicate(DuplicateAppInfo)
+    case trashAllDuplicates
+    case moveToApplications(MoveToApplicationsRequest)
+    case keepStandalone(DuplicateAppInfo)
+    case installDeterminateNix
+    case initFlake
+    case bootstrapNixDarwin
+}
+
+struct QueuedOperation: Identifiable, Equatable {
+    let id = UUID()
+    let targetKey: String
+    let title: String
+    let shortLabel: String
+    let kind: QueuedOperationKind
+}
+
+enum DetectedInputIntent: Equatable {
+    case empty
+    case dmgFile(URL)
+    case deepLink(String)
+    case githubRepo(String)
+    case flakeRef(String)
+    case search(String)
+}
+
+enum RelativeTimeFormatter {
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f
+    }()
+
+    static func format(iso8601: String) -> String {
+        let trimmed = iso8601.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "never" }
+        guard let date = isoStandard.date(from: trimmed) ?? isoWithFractional.date(from: trimmed) else {
+            return trimmed
+        }
+        let delta = Date().timeIntervalSince(date)
+        if abs(delta) < 45 {
+            return "just now"
+        }
+        return relative.localizedString(for: date, relativeTo: Date())
+    }
+}

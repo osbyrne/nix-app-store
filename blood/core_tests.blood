@@ -651,3 +651,48 @@ test "APFS sync migrates legacy symlink to flat cloned directory and cleans stal
         assert !file_exists("$apps_dir/Beta.app")
     }
 }
+
+test "directDmg manifest round-trip, flake generation, and batch manifest add" {
+    let h = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let req = InstallRequest {
+        display_name: "Linear"
+        kind: .DirectDmg
+        asset_name: "Linear-1.2.3.dmg"
+        asset_url: "https://desktop.linear.app/mac/dmg/arm64"
+        asset_sha256: h
+        release_version: "1.2.3"
+    }
+    let entry = make_manifest_entry(req, [], "2026-01-01T00:00:00Z")?
+    assert entry.id == "dmg:linear"
+    assert entry.kind == .DirectDmg
+
+    let manifest = StoreManifest { apps: [entry] }
+    let encoded = encode_manifest_json(manifest)
+    let decoded = decode_manifest_json(encoded)?
+    assert decoded.apps.len() == 1
+    assert decoded.apps[0].kind == .DirectDmg
+    assert decoded.apps[0].asset_url == "https://desktop.linear.app/mac/dmg/arm64"
+
+    let flake = generate_flake_nix(manifest, StoreFlakeParameters {
+        host_name: "mac"
+        username: "alice"
+        architecture: "aarch64-darwin"
+    })
+    assert flake.contains("resolveDirectDmg")
+    assert flake.contains("else if kind == \"directDmg\" then")
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("nix-app-store-batch-")?
+        let root = tmp.path().clone()
+        defer { let _ = try { tmp.close()? } catch { _ => () } }
+
+        let batch: Vec<InstallRequest> = [
+            InstallRequest { display_name: "AltTab", kind: .Nixpkgs, nixpkgs_attr: "alt-tab-macos" },
+            InstallRequest { display_name: "IINA", kind: .Nixpkgs, nixpkgs_attr: "iina" },
+            InstallRequest { display_name: "IINA", kind: .Nixpkgs, nixpkgs_attr: "iina" },
+        ]
+        let (saved, added) = add_manifest_apps_batch(root, batch)?
+        assert added.len() == 2
+        assert saved.apps.len() == 2
+    }
+}

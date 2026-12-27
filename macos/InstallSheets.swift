@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct InstallConfirmationSheet: View {
@@ -10,6 +11,7 @@ struct InstallConfirmationSheet: View {
         case .nixpkgs: return "Official nixpkgs Package"
         case .flake: return "Third-Party Nix Flake"
         case .githubRelease: return "GitHub Release (Hash-Verified Binary)"
+        case .directDmg: return "macOS Disk Image (.dmg)"
         }
     }
 
@@ -17,7 +19,7 @@ struct InstallConfirmationSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill((request.resolvedIsThirdParty ? Color.purple : Color.accentColor).opacity(0.15))
                     Image(systemName: request.resolvedIsThirdParty ? "link.circle.fill" : "shippingbox.fill")
                         .font(.title)
@@ -62,8 +64,7 @@ struct InstallConfirmationSheet: View {
                 }
             }
             .padding(12)
-            .background(Color(NSColor.controlBackgroundColor))
-            .cornerRadius(8)
+            .translucentSurface(cornerRadius: 10)
 
             if request.resolvedIsThirdParty {
                 HStack(alignment: .top, spacing: 8) {
@@ -72,14 +73,15 @@ struct InstallConfirmationSheet: View {
                     Text(
                         request.kind == .githubRelease
                             ? "Only install GitHub Releases from publishers you trust. Nix App Store will download the Apple Silicon macOS build, verify its published SHA-256 hash, and install it via Nix without compiling."
-                            : "Only install third-party flakes from publishers you trust. Nix App Store will lock this flake in your flake.lock and apply it via Nix."
+                            : request.kind == .directDmg
+                                ? "Only install disk images from publishers you trust. Nix App Store will unpack the app declaratively into your Nix configuration."
+                                : "Only install third-party flakes from publishers you trust. Nix App Store will lock this flake in your flake.lock and apply it via Nix."
                     )
                     .font(.caption)
                     .foregroundColor(.secondary)
                 }
                 .padding(10)
-                .background(Color.orange.opacity(0.1))
-                .cornerRadius(8)
+                .translucentSurface(cornerRadius: 10, tint: .orange)
             }
 
             HStack(spacing: 10) {
@@ -115,74 +117,201 @@ struct InstallConfirmationSheet: View {
     }
 }
 
-private final class CustomFlakeSheetState: ObservableObject {
-    @Published var inputText: String = ""
-    @Published var customName: String = ""
-    @Published var validationError: String?
-    @Published var submitting: Bool = false
-}
+struct DmgInstallSheet: View {
+    let inspection: DmgInspectionResult
+    let onInstall: (DmgInstallStrategy) -> Void
+    let onOpenDiskImageMounter: () -> Void
+    let onCancel: () -> Void
 
-struct CustomFlakeInstallSheet: View {
-    @ObservedObject var viewModel: StoreViewModel
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var state = CustomFlakeSheetState()
+    @State private var selectedStrategy: DmgInstallStrategy?
+
+    init(
+        inspection: DmgInspectionResult,
+        onInstall: @escaping (DmgInstallStrategy) -> Void,
+        onOpenDiskImageMounter: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.inspection = inspection
+        self.onInstall = onInstall
+        self.onOpenDiskImageMounter = onOpenDiskImageMounter
+        self.onCancel = onCancel
+        _selectedStrategy = State(initialValue: inspection.recommendedStrategy)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Install from GitHub Release, Flake, or Link")
-                .font(.title3.bold())
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                if let icon = inspection.appIcon {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 56, height: 56)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.16))
+                        Image(systemName: "externaldrive.fill")
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundColor(.accentColor)
+                    }
+                    .frame(width: 56, height: 56)
+                }
 
-            Text("Paste a GitHub repo (owner/repo or https://github.com/owner/repo), a flake reference (github:owner/repo#app), a nixpkgs package, or a nix-app-store:// URL.")
-                .font(.caption)
-                .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(inspection.hasAppBundle ? "Install \(inspection.appName)?" : inspection.fileName)
+                        .font(.title2.bold())
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(inspection.fileName)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                        if let ver = inspection.version, !ver.isEmpty {
+                            Text("· v\(ver)")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
 
-            TextField("owner/repo, github:owner/repo#default, or nix-app-store://...", text: $state.inputText)
-                .textFieldStyle(.roundedBorder)
+            if !inspection.hasAppBundle {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundColor(.accentColor)
+                    Text("No macOS .app bundle was found inside this disk image. You can mount it normally with macOS DiskImageMounter.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+                .padding(12)
+                .translucentSurface(cornerRadius: 12)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Installation Source")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
 
-            TextField("Display Name (optional)", text: $state.customName)
-                .textFieldStyle(.roundedBorder)
+                    ForEach(inspection.availableStrategies) { strategy in
+                        strategyRow(strategy)
+                    }
+                }
 
-            if let validationError = state.validationError {
-                Label(validationError, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundColor(.red)
+                VStack(alignment: .leading, spacing: 5) {
+                    if let url = inspection.directDownloadURL, !url.isEmpty {
+                        detailRow(label: "Source", value: url)
+                    }
+                    detailRow(label: "SHA-256", value: String(inspection.sha256.prefix(24)) + "…")
+                }
+                .padding(10)
+                .translucentSurface(cornerRadius: 10)
             }
 
             HStack(spacing: 10) {
+                Button("Mount with DiskImageMounter") {
+                    onOpenDiskImageMounter()
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
+
                 Spacer()
+
                 Button("Cancel") {
-                    dismiss()
+                    onCancel()
                 }
                 .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                 .keyboardShortcut(.cancelAction)
 
-                Button("Continue") {
-                    submit()
+                if let chosen = selectedStrategy, inspection.hasAppBundle {
+                    Button("Install with Nix") {
+                        onInstall(chosen)
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                .keyboardShortcut(.defaultAction)
-                .disabled(state.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.submitting)
             }
         }
-        .padding(20)
-        .frame(width: 470)
+        .padding(22)
+        .frame(width: 510)
     }
 
-    private func submit() {
-        let input = state.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = state.customName.trimmingCharacters(in: .whitespacesAndNewlines)
-        state.validationError = nil
-        state.submitting = true
+    private func strategyRow(_ strategy: DmgInstallStrategy) -> some View {
+        let isSelected = selectedStrategy == strategy
+        let isRecommended = inspection.recommendedStrategy == strategy
 
-        Task {
-            defer { state.submitting = false }
-            do {
-                let parsed = try await viewModel.parseCustomInstallInput(input, customName: name)
-                dismiss()
-                viewModel.applyParsedLink(parsed)
-            } catch {
-                state.validationError = error.localizedDescription
+        return Button {
+            selectedStrategy = strategy
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(isSelected ? .accentColor : .secondary)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(strategyTitle(strategy))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.primary)
+                        if isRecommended {
+                            Text("Recommended")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                    Text(strategySubtitle(strategy))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer()
             }
+            .padding(11)
+            .translucentSurface(cornerRadius: 12, tint: isSelected ? .accentColor : nil)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func strategyTitle(_ strategy: DmgInstallStrategy) -> String {
+        switch strategy {
+        case .nixpkgs:
+            return "Official nixpkgs (\(inspection.matchedNixpkgsApp?.attr ?? ""))"
+        case .githubRelease:
+            return "GitHub Release (\(inspection.githubRepo ?? ""))"
+        case .directUrl:
+            return "Declarative Download URL (Hash-Verified)"
+        case .localDmg:
+            return "Local .dmg in Nix Store Flake"
+        }
+    }
+
+    private func strategySubtitle(_ strategy: DmgInstallStrategy) -> String {
+        switch strategy {
+        case .nixpkgs:
+            return "Installs the official nixpkgs package with automatic update checks."
+        case .githubRelease:
+            return "Tracks this repository's GitHub Releases with SHA-256 verification and automatic updates."
+        case .directUrl:
+            return "Pins the detected browser download URL and SHA-256 in apps.json for reproducible Nix rebuilds."
+        case .localDmg:
+            return "No download URL metadata found. Copies this .dmg into your Nix App Store flake so Nix manages the app."
+        }
+    }
+
+    private func detailRow(label: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+                .frame(width: 58, alignment: .trailing)
+            Text(value)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

@@ -4,11 +4,11 @@ import SwiftUI
 
 @MainActor
 final class StoreViewModel: ObservableObject {
-    @Published var selectedTab: StoreSidebarTab = .discover
+    @Published var selectedTab: StoreSidebarTab = .apps
     @Published var config = AppConfig()
     @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var defaultHostName: String = "mac"
-    @Published var appVersion: String = "0.10.0"
+    @Published var appVersion: String = "0.11.0"
     @Published var envStatus = EnvironmentStatus()
     @Published var manifest = StoreManifest()
     @Published var externalSources: [ExternalPackageSource] = []
@@ -23,31 +23,43 @@ final class StoreViewModel: ObservableObject {
 
     @Published var storeUpdate = StoreSelfUpdateState()
     @Published var phase: StorePhase = .idle
-    @Published var activeTargetID: String?
+    @Published var activeOperations: [QueuedOperation] = []
+    @Published var queuedOperations: [QueuedOperation] = []
     @Published var latestLogLine: String = ""
     @Published var logs: [String] = []
 
-    // Discover & search
-    @Published var searchQuery: String = ""
-    @Published var selectedCategory: String = "All"
+    // Unified smart input (search + URL/flake/GitHub/DMG)
+    @Published var unifiedInput: String = ""
     @Published var liveSearchResults: [CatalogApp] = []
     @Published var isSearchingNixpkgs: Bool = false
     @Published var searchError: String?
+    @Published var inputActionError: String?
+    @Published var isParsingInput: Bool = false
+
+    // DMG takeover & default handler
+    @Published var isDefaultDmgHandler: Bool = false
+    @Published var currentDmgHandlerName: String = "DiskImageMounter"
+    @Published var showFirstLaunchDmgPrompt: Bool = false
+    @Published var pendingDmgInspection: DmgInspectionResult?
+    @Published var isInspectingDmg: Bool = false
+    @Published var dmgError: String?
 
     // Modals & sheets
     @Published var pendingInstallRequest: InstallRequest?
     @Published var pendingRemovalEntry: StoreAppEntry?
     @Published var pendingMoveToApplications: MoveToApplicationsRequest?
     @Published var pendingKeepStandalone: DuplicateAppInfo?
-    @Published var pendingMigrateToNix: StandaloneAppCandidate?
     @Published var pendingExternalSourceRemoval: ExternalPackageSource?
-    @Published var showCustomFlakeSheet: Bool = false
     @Published var showExternalSourceSheet: Bool = false
     @Published var showMoveToNixConfirmation: Bool = false
     @Published var deepLinkError: String?
 
     let core = CoreClient()
     private var hasBootstrapped = false
+    private var isQueueRunnerActive = false
+    private var autoDismissTask: Task<Void, Never>?
+    private var debouncedSearchTask: Task<Void, Never>?
+    private static let promptedDmgDefaultsKey = "hasPromptedForDefaultDmgHandler"
 
     init() {
         core.setLogHandler { [weak self] line in
@@ -60,26 +72,59 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
-    var isBusy: Bool { phase.isBusy }
+    var isBusy: Bool { phase.isBusy || !activeOperations.isEmpty }
 
     var updatesCount: Int {
-        checkResult?.totalUpdateCount ?? 0
+        let pkgUpdates = checkResult?.totalUpdateCount ?? 0
+        let selfUpdateCount = storeUpdate.action != nil ? 1 : 0
+        return pkgUpdates + selfUpdateCount
+    }
+
+    var hasAnyUpdate: Bool {
+        (checkResult?.hasAnyUpdate ?? false) || storeUpdate.action != nil
     }
 
     var formattedLogs: String {
         logs.joined(separator: "\n")
     }
 
-    var filteredCuratedApps: [CatalogApp] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return curatedApps.filter { app in
-            let catOK = selectedCategory == "All" || (app.category ?? "All") == selectedCategory
-            guard catOK else { return false }
-            if q.isEmpty { return true }
-            return app.name.lowercased().contains(q)
-                || app.attr.lowercased().contains(q)
-                || app.summary.lowercased().contains(q)
+    var detectedInputIntent: DetectedInputIntent {
+        Self.classifyInput(unifiedInput)
+    }
+
+    var searchFilterText: String {
+        if case .search(let q) = detectedInputIntent {
+            return q
         }
+        return ""
+    }
+
+    var activeTargetKeys: Set<String> {
+        Set(activeOperations.map(\.targetKey))
+    }
+
+    var queuedTargetKeys: Set<String> {
+        Set(queuedOperations.map(\.targetKey))
+    }
+
+    func isActive(targetKey: String) -> Bool {
+        activeTargetKeys.contains(targetKey)
+    }
+
+    func isQueued(targetKey: String) -> Bool {
+        queuedTargetKeys.contains(targetKey)
+    }
+
+    func cancelQueuedOperation(id: UUID) {
+        queuedOperations.removeAll { $0.id == id }
+    }
+
+    func cancelQueuedOperation(targetKey: String) {
+        queuedOperations.removeAll { $0.targetKey == targetKey }
+    }
+
+    func clearQueuedOperations() {
+        queuedOperations.removeAll()
     }
 
     func appendLog(_ line: String) {
@@ -99,8 +144,33 @@ final class StoreViewModel: ObservableObject {
     }
 
     func dismissPhase() {
+        autoDismissTask?.cancel()
         if !phase.isBusy {
             phase = .idle
+        }
+    }
+
+    private func setSuccessPhase(_ message: String) {
+        phase = .succeeded(message)
+        scheduleAutoDismissIfIdle()
+    }
+
+    private func setFailedPhase(_ message: String) {
+        autoDismissTask?.cancel()
+        phase = .failed(message)
+    }
+
+    private func scheduleAutoDismissIfIdle() {
+        autoDismissTask?.cancel()
+        guard queuedOperations.isEmpty, activeOperations.isEmpty else { return }
+        autoDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if case .succeeded = self.phase, self.queuedOperations.isEmpty, self.activeOperations.isEmpty {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                    self.phase = .idle
+                }
+            }
         }
     }
 
@@ -138,7 +208,7 @@ final class StoreViewModel: ObservableObject {
         }
         updateDockBadge()
         if initial && (!envStatus.nixInstalled || !envStatus.darwinRebuildInstalled) {
-            selectedTab = .setup
+            selectedTab = .settings
         }
     }
 
@@ -152,22 +222,27 @@ final class StoreViewModel: ObservableObject {
     func bootstrap() async {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        refreshDmgHandlerStatus()
         do {
             let (state, _) = try await core.callDecoded(CoreStatePayload.self, op: "get_state")
             applyStatePayload(state, initial: true)
+            checkStoreUpdate()
+            maybeShowFirstLaunchDmgPrompt()
         } catch {
-            phase = .failed(error.localizedDescription)
+            setFailedPhase(error.localizedDescription)
             appendLog("Bootstrap error: \(error.localizedDescription)")
         }
     }
 
     func refreshLocalState() {
+        refreshDmgHandlerStatus()
         Task {
             await refreshLocalStateAsync()
         }
     }
 
     func refreshLocalStateAsync() async {
+        refreshDmgHandlerStatus()
         do {
             let (state, _) = try await core.callDecoded(
                 CoreStatePayload.self,
@@ -190,13 +265,107 @@ final class StoreViewModel: ObservableObject {
                     params: ["config": configDict(updated)]
                 )
                 applyStatePayload(state, initial: false)
-                phase = .succeeded(msg)
+                setSuccessPhase(msg)
                 appendLog("Saved configuration (flake: \(config.flakePath), host: \(config.hostName)).")
             } catch {
-                phase = .failed(error.localizedDescription)
+                setFailedPhase(error.localizedDescription)
                 appendLog("Save settings failed: \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: - DMG Default Handler & Inspection
+
+    func refreshDmgHandlerStatus() {
+        isDefaultDmgHandler = DmgDefaultHandler.isDefaultForDmg
+        currentDmgHandlerName = DmgDefaultHandler.currentHandlerName
+    }
+
+    private func maybeShowFirstLaunchDmgPrompt() {
+        guard DmgDefaultHandler.isBundledApp else { return }
+        guard !isDefaultDmgHandler else {
+            UserDefaults.standard.set(true, forKey: Self.promptedDmgDefaultsKey)
+            return
+        }
+        if !UserDefaults.standard.bool(forKey: Self.promptedDmgDefaultsKey) {
+            showFirstLaunchDmgPrompt = true
+        }
+    }
+
+    func acceptFirstLaunchDmgPrompt() {
+        UserDefaults.standard.set(true, forKey: Self.promptedDmgDefaultsKey)
+        showFirstLaunchDmgPrompt = false
+        setAsDefaultDmgHandler()
+    }
+
+    func dismissFirstLaunchDmgPrompt() {
+        UserDefaults.standard.set(true, forKey: Self.promptedDmgDefaultsKey)
+        showFirstLaunchDmgPrompt = false
+    }
+
+    func setAsDefaultDmgHandler() {
+        Task {
+            do {
+                try await DmgDefaultHandler.setSelfAsDefault()
+                refreshDmgHandlerStatus()
+                setSuccessPhase("Nix App Store is now the default handler for .dmg files.")
+                appendLog("Registered Nix App Store as default .dmg handler.")
+            } catch {
+                refreshDmgHandlerStatus()
+                setFailedPhase("Could not set default .dmg handler: \(error.localizedDescription)")
+                appendLog("Failed to set default .dmg handler: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func restoreDiskImageMounter() {
+        Task {
+            do {
+                try await DmgDefaultHandler.restoreDiskImageMounter()
+                refreshDmgHandlerStatus()
+                setSuccessPhase("Restored DiskImageMounter as default for .dmg files.")
+                appendLog("Restored DiskImageMounter as default .dmg handler.")
+            } catch {
+                refreshDmgHandlerStatus()
+                setFailedPhase("Could not restore DiskImageMounter: \(error.localizedDescription)")
+                appendLog("Failed to restore DiskImageMounter: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func handleIncomingDmgFile(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        guard standardized.pathExtension.lowercased() == "dmg" else { return }
+        selectedTab = .apps
+        isInspectingDmg = true
+        dmgError = nil
+        appendLog("Inspecting disk image \(standardized.lastPathComponent)...")
+
+        Task {
+            defer { isInspectingDmg = false }
+            do {
+                let result = try await DmgInspector.inspect(dmgURL: standardized, curatedApps: curatedApps)
+                pendingDmgInspection = result
+                appendLog("Inspected \(result.fileName): app=\(result.appName), hasApp=\(result.hasAppBundle), github=\(result.githubRepo ?? "none"), nixpkgs=\(result.matchedNixpkgsApp?.attr ?? "none")")
+            } catch {
+                dmgError = error.localizedDescription
+                appendLog("Failed to inspect \(standardized.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func installFromDmg(_ inspection: DmgInspectionResult, strategy: DmgInstallStrategy) {
+        guard let req = inspection.buildInstallRequest(strategy: strategy) else {
+            dmgError = "Selected installation method is unavailable for \(inspection.fileName)."
+            return
+        }
+        pendingDmgInspection = nil
+        confirmInstall(req)
+    }
+
+    func openDmgInDiskImageMounter(_ inspection: DmgInspectionResult) {
+        pendingDmgInspection = nil
+        DmgDefaultHandler.openWithDiskImageMounter(inspection.dmgURL)
     }
 
     // MARK: - App Lookup & Launching
@@ -281,9 +450,120 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Deep Links & Custom Install Input
+    // MARK: - Unified Input Classification, Deep Links & Search
+
+    static func classifyInput(_ raw: String) -> DetectedInputIntent {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        let lower = trimmed.lowercased()
+
+        // Local .dmg path (pasted or dragged path string)
+        let expandedPath = NSString(string: trimmed).expandingTildeInPath
+        if lower.hasSuffix(".dmg"), FileManager.default.fileExists(atPath: expandedPath) {
+            return .dmgFile(URL(fileURLWithPath: expandedPath))
+        }
+        if lower.hasPrefix("file://"), let fileURL = URL(string: trimmed),
+           fileURL.isFileURL, fileURL.pathExtension.lowercased() == "dmg" {
+            return .dmgFile(fileURL)
+        }
+
+        if lower.hasPrefix("nix-app-store://") {
+            return .deepLink(trimmed)
+        }
+
+        if lower.hasPrefix("github:")
+            || lower.hasPrefix("gitlab:")
+            || lower.hasPrefix("sourcehut:")
+            || lower.hasPrefix("git+https://")
+        {
+            return .flakeRef(trimmed)
+        }
+
+        if lower.hasPrefix("https://github.com/") || lower.hasPrefix("http://github.com/") || lower.hasPrefix("github.com/") {
+            if trimmed.contains("#") {
+                return .flakeRef(trimmed)
+            }
+            return .githubRepo(trimmed)
+        }
+
+        if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
+            return .flakeRef(trimmed)
+        }
+
+        // Plain `owner/repo` shorthand (no spaces, single slash, valid characters)
+        if !trimmed.contains(" ") && !trimmed.contains("#") {
+            let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+            if parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty {
+                let validChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+                if parts[0].unicodeScalars.allSatisfy({ validChars.contains($0) })
+                    && parts[1].unicodeScalars.allSatisfy({ validChars.contains($0) }) {
+                    return .githubRepo(trimmed)
+                }
+            }
+        }
+
+        return .search(trimmed)
+    }
+
+    func handleUnifiedInputChange() {
+        inputActionError = nil
+        debouncedSearchTask?.cancel()
+
+        switch detectedInputIntent {
+        case .empty:
+            liveSearchResults = []
+            searchError = nil
+            isSearchingNixpkgs = false
+        case .search(let q):
+            let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2 else {
+                liveSearchResults = []
+                searchError = nil
+                return
+            }
+            debouncedSearchTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 550_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.searchNixpkgsNow(queryOverride: trimmed)
+            }
+        case .dmgFile, .deepLink, .githubRepo, .flakeRef:
+            liveSearchResults = []
+            searchError = nil
+            isSearchingNixpkgs = false
+        }
+    }
+
+    func submitUnifiedInput() {
+        debouncedSearchTask?.cancel()
+        inputActionError = nil
+        switch detectedInputIntent {
+        case .empty:
+            return
+        case .dmgFile(let url):
+            unifiedInput = ""
+            handleIncomingDmgFile(url)
+        case .deepLink(let raw), .githubRepo(let raw), .flakeRef(let raw):
+            isParsingInput = true
+            Task {
+                defer { isParsingInput = false }
+                do {
+                    let parsed = try await parseCustomInstallInput(raw, customName: "")
+                    unifiedInput = ""
+                    applyParsedLink(parsed)
+                } catch {
+                    inputActionError = error.localizedDescription
+                }
+            }
+        case .search(let query):
+            searchNixpkgsNow(queryOverride: query)
+        }
+    }
 
     func handleIncomingURL(_ url: URL) {
+        if url.isFileURL && url.pathExtension.lowercased() == "dmg" {
+            handleIncomingDmgFile(url)
+            return
+        }
         appendLog("Received deep link: \(url.absoluteString)")
         Task {
             do {
@@ -314,16 +594,17 @@ final class StoreViewModel: ObservableObject {
         case "install":
             pendingInstallRequest = parsed.request
         case "updates":
-            selectedTab = .updates
+            selectedTab = .apps
+            checkForUpdates()
         case "installed":
-            selectedTab = .installed
+            selectedTab = .apps
         case "setup":
-            selectedTab = .setup
+            selectedTab = .settings
         case "search":
-            selectedTab = .discover
-            searchQuery = parsed.query ?? ""
-            if !searchQuery.isEmpty {
-                searchNixpkgsNow()
+            selectedTab = .apps
+            unifiedInput = parsed.query ?? ""
+            if !unifiedInput.isEmpty {
+                searchNixpkgsNow(queryOverride: unifiedInput)
             }
         default:
             break
@@ -343,17 +624,15 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Discover Search
-
-    func searchNixpkgsNow() {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    func searchNixpkgsNow(queryOverride: String? = nil) {
+        let query = (queryOverride ?? searchFilterText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
             liveSearchResults = []
             searchError = nil
             return
         }
         guard envStatus.nixInstalled else {
-            searchError = "Install Determinate Nix in Setup & System to search all of nixpkgs."
+            searchError = "Install Determinate Nix in Settings to search nixpkgs."
             return
         }
         isSearchingNixpkgs = true
@@ -366,52 +645,135 @@ final class StoreViewModel: ObservableObject {
                     op: "search_nixpkgs",
                     params: ["config": configDict(), "query": query]
                 )
+                // Discard stale results if user already changed the input
+                guard self.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
                 isSearchingNixpkgs = false
                 liveSearchResults = results
                 if results.isEmpty {
                     searchError = "No nixpkgs packages matched \"\(query)\"."
                 }
             } catch {
+                guard self.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
                 isSearchingNixpkgs = false
                 searchError = error.localizedDescription
             }
         }
     }
 
-    // MARK: - Install / Remove / Update Operations
+    // MARK: - Operation Queue Engine
 
-    func promptInstall(catalogApp: CatalogApp) {
-        pendingInstallRequest = InstallRequest(
-            displayName: catalogApp.name,
-            kind: .nixpkgs,
-            targetSummary: "nixpkgs#\(catalogApp.attr)",
-            isThirdParty: false,
-            nixpkgsAttr: catalogApp.attr,
-            description: catalogApp.summary
-        )
+    func enqueue(_ op: QueuedOperation) {
+        if activeTargetKeys.contains(op.targetKey) || queuedTargetKeys.contains(op.targetKey) {
+            return
+        }
+        autoDismissTask?.cancel()
+        queuedOperations.append(op)
+        processQueueIfNeeded()
     }
 
-    func confirmInstall(_ request: InstallRequest) {
-        guard !isBusy else { return }
-        pendingInstallRequest = nil
-        phase = .installing(request.displayName)
-        appendLog("Installing \(request.displayName) (\(request.resolvedTargetSummary))...")
+    private func processQueueIfNeeded() {
+        guard !isQueueRunnerActive else { return }
+        guard !queuedOperations.isEmpty else { return }
+        isQueueRunnerActive = true
 
-        var params: [String: Any] = [
-            "config": configDict(),
-            "displayName": request.displayName,
-            "kind": request.kind.rawValue
-        ]
-        if let v = request.nixpkgsAttr { params["nixpkgsAttr"] = v }
-        if let v = request.flakeUrl { params["flakeUrl"] = v }
-        if let v = request.outputAttr { params["outputAttr"] = v }
-        if let v = request.githubRepo { params["githubRepo"] = v }
-        if let v = request.assetName { params["assetName"] = v }
-        if let v = request.assetSha256 { params["assetSha256"] = v }
-        if let v = request.description { params["description"] = v }
-        if let v = request.sourceUrl { params["sourceUrl"] = v }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isQueueRunnerActive = false
+                self.activeOperations = []
+                self.scheduleAutoDismissIfIdle()
+            }
 
-        Task {
+            while !self.queuedOperations.isEmpty {
+                let next = self.queuedOperations.removeFirst()
+
+                // Coalesce all pending standalone migrations into a single darwin-rebuild switch!
+                if case .migrateStandalone(let firstCandidate) = next.kind {
+                    var batchOps: [QueuedOperation] = [next]
+                    var batchCandidates: [StandaloneAppCandidate] = [firstCandidate]
+                    var remaining: [QueuedOperation] = []
+                    for pending in self.queuedOperations {
+                        if case .migrateStandalone(let cand) = pending.kind {
+                            batchOps.append(pending)
+                            batchCandidates.append(cand)
+                        } else {
+                            remaining.append(pending)
+                        }
+                    }
+                    self.queuedOperations = remaining
+                    self.activeOperations = batchOps
+                    await self.executeMigrateBatch(batchCandidates)
+                } else {
+                    self.activeOperations = [next]
+                    await self.executeSingleOperation(next)
+                }
+
+                self.activeOperations = []
+            }
+        }
+    }
+
+    private func executeMigrateBatch(_ candidates: [StandaloneAppCandidate]) async {
+        guard !candidates.isEmpty else { return }
+        let label = candidates.count == 1
+            ? candidates[0].catalogName
+            : "\(candidates.count) apps"
+        phase = .installing(label)
+        appendLog("Moving \(label) into Nix App Store...")
+
+        let itemsPayload: [[String: Any]] = candidates.map { c in
+            [
+                "nixpkgsAttr": c.catalogAttr,
+                "displayName": c.catalogName,
+                "standalonePath": c.bundlePath,
+                "description": c.summary
+            ]
+        }
+
+        do {
+            let (state, msg) = try await core.callDecoded(
+                CoreStatePayload.self,
+                op: "batch_migrate_standalone_to_nix",
+                params: ["config": configDict(), "items": itemsPayload]
+            )
+            applyStatePayload(state, initial: false)
+            phase = .succeeded(msg)
+            await NotificationManager.shared.notifyOperationFinished(
+                title: candidates.count == 1 ? "Moved \(candidates[0].catalogName) to Nix" : "Moved \(candidates.count) apps to Nix",
+                message: "Old standalone copies were moved to Trash."
+            )
+        } catch {
+            phase = .failed(error.localizedDescription)
+            appendLog("Migration to Nix failed: \(error.localizedDescription)")
+            await refreshLocalStateAsync()
+        }
+    }
+
+    private func executeSingleOperation(_ op: QueuedOperation) async {
+        switch op.kind {
+        case .migrateStandalone(let cand):
+            await executeMigrateBatch([cand])
+
+        case .install(let request):
+            phase = .installing(request.displayName)
+            appendLog("Installing \(request.displayName) (\(request.resolvedTargetSummary))...")
+            var params: [String: Any] = [
+                "config": configDict(),
+                "displayName": request.displayName,
+                "kind": request.kind.rawValue
+            ]
+            if let v = request.nixpkgsAttr { params["nixpkgsAttr"] = v }
+            if let v = request.flakeUrl { params["flakeUrl"] = v }
+            if let v = request.outputAttr { params["outputAttr"] = v }
+            if let v = request.githubRepo { params["githubRepo"] = v }
+            if let v = request.assetName { params["assetName"] = v }
+            if let v = request.assetUrl { params["assetUrl"] = v }
+            if let v = request.assetSha256 { params["assetSha256"] = v }
+            if let v = request.releaseVersion { params["releaseVersion"] = v }
+            if let v = request.localDmgPath { params["localDmgPath"] = v }
+            if let v = request.description { params["description"] = v }
+            if let v = request.sourceUrl { params["sourceUrl"] = v }
+
             do {
                 let (state, msg) = try await core.callDecoded(CoreStatePayload.self, op: "install_app", params: params)
                 applyStatePayload(state, initial: false)
@@ -423,18 +785,12 @@ final class StoreViewModel: ObservableObject {
             } catch {
                 phase = .failed(error.localizedDescription)
                 appendLog("Install failed: \(error.localizedDescription)")
-                refreshLocalState()
+                await refreshLocalStateAsync()
             }
-        }
-    }
 
-    func confirmRemove(_ entry: StoreAppEntry) {
-        guard !isBusy else { return }
-        pendingRemovalEntry = nil
-        phase = .removing(entry.name)
-        appendLog("Removing \(entry.name)...")
-
-        Task {
+        case .remove(let entry):
+            phase = .removing(entry.name)
+            appendLog("Removing \(entry.name)...")
             do {
                 let (state, msg) = try await core.callDecoded(
                     CoreStatePayload.self,
@@ -450,19 +806,12 @@ final class StoreViewModel: ObservableObject {
             } catch {
                 phase = .failed(error.localizedDescription)
                 appendLog("Remove failed: \(error.localizedDescription)")
-                refreshLocalState()
+                await refreshLocalStateAsync()
             }
-        }
-    }
 
-    func trashDuplicate(_ dup: DuplicateAppInfo) {
-        guard !isBusy else { return }
-        phase = .removing("duplicate \(dup.appName)")
-        activeTargetID = dup.manifestEntryID
-        appendLog("Moving duplicate \(dup.standalonePath) to Trash...")
-
-        Task {
-            defer { activeTargetID = nil }
+        case .trashDuplicate(let dup):
+            phase = .removing("duplicate \(dup.appName)")
+            appendLog("Moving duplicate \(dup.standalonePath) to Trash...")
             do {
                 let (state, msg) = try await core.callDecoded(
                     CoreStatePayload.self,
@@ -476,15 +825,10 @@ final class StoreViewModel: ObservableObject {
                 appendLog("Trash duplicate failed: \(error.localizedDescription)")
                 await refreshLocalStateAsync()
             }
-        }
-    }
 
-    func trashAllDuplicates() {
-        guard !isBusy, !duplicates.isEmpty else { return }
-        phase = .removing("duplicate apps")
-        appendLog("Moving \(duplicates.count) duplicate standalone app(s) to Trash...")
-
-        Task {
+        case .trashAllDuplicates:
+            phase = .removing("duplicate apps")
+            appendLog("Moving duplicate standalone apps to Trash...")
             do {
                 let (state, msg) = try await core.callDecoded(
                     CoreStatePayload.self,
@@ -498,18 +842,10 @@ final class StoreViewModel: ObservableObject {
                 appendLog("Trash duplicates failed: \(error.localizedDescription)")
                 await refreshLocalStateAsync()
             }
-        }
-    }
 
-    func confirmMoveToApplications(_ request: MoveToApplicationsRequest) {
-        guard !isBusy else { return }
-        pendingMoveToApplications = nil
-        phase = .updating(request.entry.name)
-        activeTargetID = request.entry.id
-        appendLog("Moving \(request.entry.name) to /Applications and removing from Nix App Store...")
-
-        Task {
-            defer { activeTargetID = nil }
+        case .moveToApplications(let request):
+            phase = .updating(request.entry.name)
+            appendLog("Moving \(request.entry.name) to /Applications and removing from Nix App Store...")
             do {
                 let (state, msg) = try await core.callDecoded(
                     CoreStatePayload.self,
@@ -527,26 +863,15 @@ final class StoreViewModel: ObservableObject {
                 appendLog("Move to /Applications failed: \(error.localizedDescription)")
                 await refreshLocalStateAsync()
             }
-        }
-    }
 
-    func confirmKeepStandalone(_ dup: DuplicateAppInfo) {
-        guard !isBusy else { return }
-        pendingKeepStandalone = nil
-        phase = .removing(dup.appName)
-        activeTargetID = dup.manifestEntryID
-        appendLog("Keeping \(dup.standalonePath) and removing \(dup.appName) from Nix App Store...")
-
-        Task {
-            defer { activeTargetID = nil }
+        case .keepStandalone(let dup):
+            phase = .removing(dup.appName)
+            appendLog("Keeping \(dup.standalonePath) and removing \(dup.appName) from Nix App Store...")
             do {
                 let (state, msg) = try await core.callDecoded(
                     CoreStatePayload.self,
                     op: "keep_standalone_app",
-                    params: [
-                        "config": configDict(),
-                        "id": dup.manifestEntryID
-                    ]
+                    params: ["config": configDict(), "id": dup.manifestEntryID]
                 )
                 applyStatePayload(state, initial: false)
                 phase = .succeeded(msg)
@@ -555,128 +880,12 @@ final class StoreViewModel: ObservableObject {
                 appendLog("Keep standalone failed: \(error.localizedDescription)")
                 await refreshLocalStateAsync()
             }
-        }
-    }
 
-    func confirmMigrateStandaloneToNix(_ candidate: StandaloneAppCandidate) {
-        guard !isBusy else { return }
-        pendingMigrateToNix = nil
-        phase = .installing(candidate.catalogName)
-        activeTargetID = candidate.id
-        appendLog("Moving \(candidate.appName) (\(candidate.bundlePath)) into Nix App Store...")
-
-        Task {
-            defer { activeTargetID = nil }
-            do {
-                let (state, msg) = try await core.callDecoded(
-                    CoreStatePayload.self,
-                    op: "migrate_standalone_to_nix",
-                    params: [
-                        "config": configDict(),
-                        "nixpkgsAttr": candidate.catalogAttr,
-                        "displayName": candidate.catalogName,
-                        "standalonePath": candidate.bundlePath,
-                        "description": candidate.summary
-                    ]
-                )
-                applyStatePayload(state, initial: false)
-                phase = .succeeded(msg)
-                await NotificationManager.shared.notifyOperationFinished(
-                    title: "Moved \(candidate.catalogName) to Nix App Store",
-                    message: "\(candidate.catalogName) is now managed by Nix and the old standalone copy was moved to Trash."
-                )
-            } catch {
-                phase = .failed(error.localizedDescription)
-                appendLog("Migration to Nix failed: \(error.localizedDescription)")
-                await refreshLocalStateAsync()
-            }
-        }
-    }
-
-    func checkStoreUpdate() {
-        guard !storeUpdate.checking, !isBusy else { return }
-        storeUpdate.checking = true
-        storeUpdate.action = nil
-        storeUpdate.message = "Checking for app updates…"
-
-        Task {
-            defer { storeUpdate.checking = false }
-            do {
-                let (reply, _) = try await core.callDecoded(
-                    StoreUpdateReply.self,
-                    op: "check_store_update",
-                    params: ["config": configDict()]
-                )
-                storeUpdate.checked = true
-                if let err = reply.error, !err.isEmpty {
-                    storeUpdate.message = err
-                    return
-                }
-                let cur = reply.current ?? appVersion
-                storeUpdate.current = cur
-                storeUpdate.channel = reply.channel ?? "github"
-
-                if reply.channel == "github" {
-                    if let avail = reply.available, !avail.isEmpty {
-                        storeUpdate.action = .restart(version: avail)
-                        storeUpdate.message = "\(cur) → \(avail) from GitHub"
-                    } else {
-                        storeUpdate.action = nil
-                        storeUpdate.message = "\(cur) · Up to date"
-                    }
-                } else if reply.channel == "nix" {
-                    if reply.managed == true, let inp = reply.input, !inp.isEmpty {
-                        storeUpdate.action = .updateInput(input: inp)
-                        storeUpdate.message = "\(cur) · Managed by Nix (\(inp))"
-                    } else {
-                        storeUpdate.action = nil
-                        storeUpdate.message = "\(cur) · Update through the owning Nix profile or flake."
-                    }
-                }
-            } catch {
-                storeUpdate.checked = true
-                storeUpdate.message = error.localizedDescription
-            }
-        }
-    }
-
-    func applyStoreUpdate() {
-        guard !isBusy, let action = storeUpdate.action else { return }
-        switch action {
-        case .updateInput(let input):
-            updateSingleInput(input, displayName: "Nix App Store", isStore: true)
-        case .restart(let version):
-            phase = .updating("Nix App Store")
-            storeUpdate.message = "Downloading and verifying \(version)…"
-            Task {
-                do {
-                    _ = try await core.call(
-                        op: "apply_store_update",
-                        params: [
-                            "config": configDict(),
-                            "version": version,
-                            "parentPid": Int(ProcessInfo.processInfo.processIdentifier),
-                        ]
-                    )
-                    core.shutdown()
-                    NSApp.terminate(nil)
-                } catch {
-                    storeUpdate.message = error.localizedDescription
-                    phase = .failed(error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    func checkForUpdates() {
-        guard !isBusy else { return }
-        checkStoreUpdate()
-        phase = .checking
-        activeTargetID = nil
-        latestLogLine = "Checking for updates in \(config.flakePath)..."
-        appendLog("Checking for updates in \(config.flakePath)...")
-
-        Task {
+        case .checkUpdates:
+            checkStoreUpdate()
+            phase = .checking
+            latestLogLine = "Checking for updates in \(config.flakePath)..."
+            appendLog("Checking for updates in \(config.flakePath)...")
             do {
                 let (result, _) = try await core.callDecoded(
                     CheckResult.self,
@@ -686,28 +895,25 @@ final class StoreViewModel: ObservableObject {
                 checkResult = result
                 updateDockBadge()
                 await refreshLocalStateAsync()
-                phase = .idle
                 if result.hasAnyUpdate {
-                    appendLog("Found \(result.totalUpdateCount) package update(s).")
+                    let msg = result.totalUpdateCount > 0
+                        ? "Found \(result.totalUpdateCount) update\(result.totalUpdateCount == 1 ? "" : "s")."
+                        : "Flake inputs have newer revisions."
+                    phase = .succeeded(msg)
+                    appendLog(msg)
                 } else {
+                    phase = .succeeded("All apps are up to date.")
                     appendLog("Everything is up to date.")
                 }
             } catch {
                 phase = .failed(error.localizedDescription)
                 appendLog("Check failed: \(error.localizedDescription)")
             }
-        }
-    }
 
-    func updateAll() {
-        guard !isBusy else { return }
-        phase = .updating("all apps")
-        activeTargetID = "all"
-        appendLog("Starting Update All...")
-
-        let extIDs = checkResult?.externalSources.filter(\.hasAnyUpdate).map(\.sourceID) ?? []
-        Task {
-            defer { activeTargetID = nil }
+        case .updateAll:
+            phase = .updating("all apps")
+            appendLog("Starting Update All...")
+            let extIDs = checkResult?.externalSources.filter(\.hasAnyUpdate).map(\.sourceID) ?? []
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -730,17 +936,10 @@ final class StoreViewModel: ObservableObject {
                     message: error.localizedDescription
                 )
             }
-        }
-    }
 
-    func updateSingleInput(_ inputName: String, displayName: String, targetID: String? = nil, isStore: Bool = false) {
-        guard !isBusy else { return }
-        phase = .updating(displayName)
-        activeTargetID = targetID ?? inputName
-        appendLog("Updating \(displayName) (input: \(inputName))...")
-
-        Task {
-            defer { activeTargetID = nil }
+        case .updateInput(let inputName, let displayName, _, let isStore):
+            phase = .updating(displayName)
+            appendLog("Updating \(displayName) (input: \(inputName))...")
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -759,17 +958,10 @@ final class StoreViewModel: ObservableObject {
                 phase = .failed(error.localizedDescription)
                 appendLog("Update failed: \(error.localizedDescription)")
             }
-        }
-    }
 
-    func updateGithubApp(entryID: String, displayName: String) {
-        guard !isBusy else { return }
-        phase = .updating(displayName)
-        activeTargetID = entryID
-        appendLog("Updating GitHub release app \(displayName)...")
-
-        Task {
-            defer { activeTargetID = nil }
+        case .updateGithub(let entryID, let displayName):
+            phase = .updating(displayName)
+            appendLog("Updating GitHub release app \(displayName)...")
             do {
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
@@ -784,7 +976,279 @@ final class StoreViewModel: ObservableObject {
                 phase = .failed(error.localizedDescription)
                 appendLog("GitHub update failed: \(error.localizedDescription)")
             }
+
+        case .updateExternal(let source):
+            phase = .updating(source.name)
+            appendLog("Updating external source \(source.name)...")
+            do {
+                let (refreshed, msg) = try await core.callDecoded(
+                    CheckResult.self,
+                    op: "update_external",
+                    params: ["config": configDict(), "sourceId": source.id]
+                )
+                checkResult = refreshed
+                updateDockBadge()
+                await refreshLocalStateAsync()
+                phase = .succeeded(msg)
+                await NotificationManager.shared.notifyOperationFinished(
+                    title: "Updated \(source.name)",
+                    message: "The external Nix installation is now up to date."
+                )
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("External update failed: \(error.localizedDescription)")
+            }
+
+        case .installDeterminateNix:
+            phase = .bootstrapping("Determinate Nix")
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "install_determinate_nix",
+                    params: ["config": configDict()]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Determinate Nix install failed: \(error.localizedDescription)")
+            }
+
+        case .initFlake:
+            phase = .bootstrapping("Nix App Store flake")
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "init_flake",
+                    params: ["config": configDict()]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Failed to initialize flake: \(error.localizedDescription)")
+            }
+
+        case .bootstrapNixDarwin:
+            phase = .bootstrapping("nix-darwin")
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "bootstrap_nix_darwin",
+                    params: ["config": configDict()]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("nix-darwin bootstrap failed: \(error.localizedDescription)")
+            }
         }
+    }
+
+    // MARK: - Public Action Dispatchers (Queue-backed)
+
+    func promptInstall(catalogApp: CatalogApp) {
+        let req = InstallRequest(
+            displayName: catalogApp.name,
+            kind: .nixpkgs,
+            targetSummary: "nixpkgs#\(catalogApp.attr)",
+            isThirdParty: false,
+            nixpkgsAttr: catalogApp.attr,
+            description: catalogApp.summary
+        )
+        confirmInstall(req)
+    }
+
+    func confirmInstall(_ request: InstallRequest) {
+        pendingInstallRequest = nil
+        enqueue(QueuedOperation(
+            targetKey: request.nixpkgsAttr ?? request.id,
+            title: "Installing \(request.displayName)",
+            shortLabel: request.displayName,
+            kind: .install(request)
+        ))
+    }
+
+    func confirmRemove(_ entry: StoreAppEntry) {
+        pendingRemovalEntry = nil
+        enqueue(QueuedOperation(
+            targetKey: entry.id,
+            title: "Removing \(entry.name)",
+            shortLabel: entry.name,
+            kind: .remove(entry)
+        ))
+    }
+
+    func trashDuplicate(_ dup: DuplicateAppInfo) {
+        enqueue(QueuedOperation(
+            targetKey: dup.id,
+            title: "Trashing duplicate \(dup.appName)",
+            shortLabel: dup.appName,
+            kind: .trashDuplicate(dup)
+        ))
+    }
+
+    func trashAllDuplicates() {
+        guard !duplicates.isEmpty else { return }
+        enqueue(QueuedOperation(
+            targetKey: "trash-all-duplicates",
+            title: "Trashing duplicate apps",
+            shortLabel: "Duplicates",
+            kind: .trashAllDuplicates
+        ))
+    }
+
+    func confirmMoveToApplications(_ request: MoveToApplicationsRequest) {
+        pendingMoveToApplications = nil
+        enqueue(QueuedOperation(
+            targetKey: request.entry.id,
+            title: "Moving \(request.entry.name) to /Applications",
+            shortLabel: request.entry.name,
+            kind: .moveToApplications(request)
+        ))
+    }
+
+    func confirmKeepStandalone(_ dup: DuplicateAppInfo) {
+        pendingKeepStandalone = nil
+        enqueue(QueuedOperation(
+            targetKey: dup.manifestEntryID,
+            title: "Keeping standalone \(dup.appName)",
+            shortLabel: dup.appName,
+            kind: .keepStandalone(dup)
+        ))
+    }
+
+    /// One-click non-blocking migration into Nix (queues cleanly and coalesces into a single rebuild).
+    func migrateStandaloneToNix(_ candidate: StandaloneAppCandidate) {
+        enqueue(QueuedOperation(
+            targetKey: candidate.id,
+            title: "Moving \(candidate.catalogName) to Nix",
+            shortLabel: candidate.catalogName,
+            kind: .migrateStandalone(candidate)
+        ))
+    }
+
+    func migrateAllStandaloneToNix() {
+        for cand in migratableStandaloneApps {
+            migrateStandaloneToNix(cand)
+        }
+    }
+
+    func checkStoreUpdate() {
+        guard !storeUpdate.checking else { return }
+        storeUpdate.checking = true
+        storeUpdate.action = nil
+        storeUpdate.message = "Checking for app updates…"
+
+        Task {
+            defer {
+                storeUpdate.checking = false
+                updateDockBadge()
+            }
+            do {
+                let (reply, _) = try await core.callDecoded(
+                    StoreUpdateReply.self,
+                    op: "check_store_update",
+                    params: ["config": configDict()]
+                )
+                storeUpdate.checked = true
+                if let err = reply.error, !err.isEmpty {
+                    storeUpdate.message = err
+                    return
+                }
+                let cur = reply.current ?? appVersion
+                storeUpdate.current = cur
+                storeUpdate.channel = reply.channel ?? "github"
+
+                if reply.channel == "github" {
+                    if let avail = reply.available, !avail.isEmpty {
+                        storeUpdate.action = .restart(version: avail)
+                        storeUpdate.message = "\(cur) → \(avail) available"
+                    } else {
+                        storeUpdate.action = nil
+                        storeUpdate.message = "v\(cur) · Up to date"
+                    }
+                } else if reply.channel == "nix" {
+                    if reply.managed == true, let inp = reply.input, !inp.isEmpty {
+                        storeUpdate.action = .updateInput(input: inp)
+                        storeUpdate.message = "v\(cur) · Update via Nix (\(inp))"
+                    } else {
+                        storeUpdate.action = nil
+                        storeUpdate.message = "v\(cur) · Managed by Nix"
+                    }
+                }
+            } catch {
+                storeUpdate.checked = true
+                storeUpdate.message = error.localizedDescription
+            }
+        }
+    }
+
+    func applyStoreUpdate() {
+        guard let action = storeUpdate.action else { return }
+        switch action {
+        case .updateInput(let input):
+            updateSingleInput(input, displayName: "Nix App Store", targetID: "self-store", isStore: true)
+        case .restart(let version):
+            guard !isBusy else { return }
+            phase = .updating("Nix App Store")
+            storeUpdate.message = "Downloading and verifying \(version)…"
+            Task {
+                do {
+                    _ = try await core.call(
+                        op: "apply_store_update",
+                        params: [
+                            "config": configDict(),
+                            "version": version,
+                            "parentPid": Int(ProcessInfo.processInfo.processIdentifier),
+                        ]
+                    )
+                    core.shutdown()
+                    NSApp.terminate(nil)
+                } catch {
+                    storeUpdate.message = error.localizedDescription
+                    setFailedPhase(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func checkForUpdates() {
+        enqueue(QueuedOperation(
+            targetKey: "check-updates",
+            title: "Checking for updates",
+            shortLabel: "Updates",
+            kind: .checkUpdates
+        ))
+    }
+
+    func updateAll() {
+        enqueue(QueuedOperation(
+            targetKey: "update-all",
+            title: "Updating all apps",
+            shortLabel: "All apps",
+            kind: .updateAll
+        ))
+    }
+
+    func updateSingleInput(_ inputName: String, displayName: String, targetID: String? = nil, isStore: Bool = false) {
+        let key = targetID ?? inputName
+        enqueue(QueuedOperation(
+            targetKey: key,
+            title: "Updating \(displayName)",
+            shortLabel: displayName,
+            kind: .updateInput(inputName: inputName, displayName: displayName, targetID: key, isStore: isStore)
+        ))
+    }
+
+    func updateGithubApp(entryID: String, displayName: String) {
+        enqueue(QueuedOperation(
+            targetKey: entryID,
+            title: "Updating \(displayName)",
+            shortLabel: displayName,
+            kind: .updateGithub(entryID: entryID, displayName: displayName)
+        ))
     }
 
     // MARK: - External Sources
@@ -827,96 +1291,47 @@ final class StoreViewModel: ObservableObject {
                 applyStatePayload(state, initial: false)
                 appendLog(msg)
             } catch {
-                phase = .failed(error.localizedDescription)
+                setFailedPhase(error.localizedDescription)
             }
         }
     }
 
     func updateExternalSource(_ source: ExternalPackageSource) {
-        guard !isBusy else { return }
-        phase = .updating(source.name)
-        activeTargetID = source.id
-        appendLog("Updating external source \(source.name)...")
-
-        Task {
-            defer { activeTargetID = nil }
-            do {
-                let (refreshed, msg) = try await core.callDecoded(
-                    CheckResult.self,
-                    op: "update_external",
-                    params: ["config": configDict(), "sourceId": source.id]
-                )
-                checkResult = refreshed
-                updateDockBadge()
-                await refreshLocalStateAsync()
-                phase = .succeeded(msg)
-                await NotificationManager.shared.notifyOperationFinished(
-                    title: "Updated \(source.name)",
-                    message: "The external Nix installation is now up to date."
-                )
-            } catch {
-                phase = .failed(error.localizedDescription)
-                appendLog("External update failed: \(error.localizedDescription)")
-            }
-        }
+        enqueue(QueuedOperation(
+            targetKey: source.id,
+            title: "Updating \(source.name)",
+            shortLabel: source.name,
+            kind: .updateExternal(source)
+        ))
     }
 
     // MARK: - Setup & Bootstrap
 
     func installDeterminateNix() {
-        guard !isBusy else { return }
-        phase = .bootstrapping("Determinate Nix")
-        Task {
-            do {
-                let (state, msg) = try await core.callDecoded(
-                    CoreStatePayload.self,
-                    op: "install_determinate_nix",
-                    params: ["config": configDict()]
-                )
-                applyStatePayload(state, initial: false)
-                phase = .succeeded(msg)
-            } catch {
-                phase = .failed(error.localizedDescription)
-                appendLog("Determinate Nix install failed: \(error.localizedDescription)")
-            }
-        }
+        enqueue(QueuedOperation(
+            targetKey: "install-determinate-nix",
+            title: "Installing Determinate Nix",
+            shortLabel: "Determinate Nix",
+            kind: .installDeterminateNix
+        ))
     }
 
     func initializeManagedFlakeOnly() {
-        guard !isBusy else { return }
-        Task {
-            do {
-                let (state, msg) = try await core.callDecoded(
-                    CoreStatePayload.self,
-                    op: "init_flake",
-                    params: ["config": configDict()]
-                )
-                applyStatePayload(state, initial: false)
-                phase = .succeeded(msg)
-            } catch {
-                phase = .failed(error.localizedDescription)
-                appendLog("Failed to initialize flake: \(error.localizedDescription)")
-            }
-        }
+        enqueue(QueuedOperation(
+            targetKey: "init-flake",
+            title: "Initializing Nix App Store flake",
+            shortLabel: "Flake",
+            kind: .initFlake
+        ))
     }
 
     func bootstrapNixDarwin() {
-        guard !isBusy else { return }
-        phase = .bootstrapping("nix-darwin")
-        Task {
-            do {
-                let (state, msg) = try await core.callDecoded(
-                    CoreStatePayload.self,
-                    op: "bootstrap_nix_darwin",
-                    params: ["config": configDict()]
-                )
-                applyStatePayload(state, initial: false)
-                phase = .succeeded(msg)
-            } catch {
-                phase = .failed(error.localizedDescription)
-                appendLog("nix-darwin bootstrap failed: \(error.localizedDescription)")
-            }
-        }
+        enqueue(QueuedOperation(
+            targetKey: "bootstrap-nix-darwin",
+            title: "Bootstrapping nix-darwin",
+            shortLabel: "nix-darwin",
+            kind: .bootstrapNixDarwin
+        ))
     }
 
     func toggleLaunchAgent(enabled: Bool) {
@@ -929,9 +1344,10 @@ final class StoreViewModel: ObservableObject {
                     params: ["config": configDict(), "enabled": enabled, "executablePath": exePath]
                 )
                 applyStatePayload(state, initial: false)
+                setSuccessPhase(msg)
                 appendLog(msg)
             } catch {
-                phase = .failed(error.localizedDescription)
+                setFailedPhase(error.localizedDescription)
                 appendLog("LaunchAgent error: \(error.localizedDescription)")
             }
         }
@@ -956,7 +1372,7 @@ final class StoreViewModel: ObservableObject {
                 core.shutdown()
                 NSApp.terminate(nil)
             } catch {
-                phase = .failed(error.localizedDescription)
+                setFailedPhase(error.localizedDescription)
                 appendLog("Move to Nix failed: \(error.localizedDescription)")
                 refreshLocalState()
             }

@@ -264,6 +264,40 @@ pub fn make_manifest_entry(
                 installed_at: timestamp.clone()
             }
         }
+        .DirectDmg => {
+            let clean_name = request.display_name.trim()
+            if clean_name.is_empty() {
+                fail .InvalidEntry { detail: "Missing app display name for DMG install." }
+            }
+            let slug = std.text.Builder.new()
+            let lower_name = ascii_lower(clean_name)
+            for i in 0..lower_name.len() {
+                let b = lower_name.byte(i)
+                if is_ascii_alnum(b) {
+                    slug.push_byte(b)
+                } else {
+                    slug.push_byte(45u8)
+                }
+            }
+            let slug_str = slug.finish().trim_bytes { b => b == 45u8 }
+            let id = "dmg:${if slug_str.is_empty() { "app" } else { slug_str }}"
+            for app in existing_apps {
+                if app.id == id {
+                    fail .AlreadyInstalled { name: request.display_name.clone() }
+                }
+            }
+            StoreAppEntry {
+                id
+                name: clean_name
+                kind: .DirectDmg
+                release_version: request.release_version.clone()
+                asset_name: request.asset_name.clone()
+                asset_url: request.asset_url.clone()
+                asset_sha256: request.asset_sha256.clone()
+                description: request.description.clone()
+                installed_at: timestamp.clone()
+            }
+        }
     }
 }
 
@@ -321,6 +355,35 @@ pub fn add_manifest_app(
     manifest.apps.sort_by { a, b => cmp_ascii_case_insensitive(a.name, b.name) }
     save_manifest(flake_dir, manifest)?
     (manifest, entry)
+}
+
+pub fn add_manifest_apps_batch(
+    flake_dir: str,
+    requests: Vec<InstallRequest>,
+) -> (StoreManifest, Vec<StoreAppEntry>) needs { std.sys.Clock, std.sys.Fs } fails { ManifestError } {
+    let manifest = load_manifest(flake_dir)
+    let ts = now_iso8601()
+    let added: Vec<StoreAppEntry> = []
+    for req in requests {
+        let entry_res: Result<StoreAppEntry, ManifestError> = try {
+            .Ok(make_manifest_entry(req, manifest.apps, ts)?)
+        } catch {
+            e => .Err(e)
+        }
+        match entry_res {
+            .Ok(entry) => {
+                manifest.apps.push(entry.clone())
+                added.push(entry.clone())
+            }
+            .Err(.AlreadyInstalled { .. }) => {
+                // Skip duplicates gracefully in a batch
+            }
+            .Err(other) => fail other.clone()
+        }
+    }
+    manifest.apps.sort_by { a, b => cmp_ascii_case_insensitive(a.name, b.name) }
+    save_manifest(flake_dir, manifest)?
+    (manifest, added)
 }
 
 pub fn remove_manifest_app(

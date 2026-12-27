@@ -1,5 +1,10 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+extension Notification.Name {
+    static let focusUnifiedInput = Notification.Name("dev.osbyrne.nix-app-store.focusUnifiedInput")
+}
 
 @main
 struct NixAppStoreApp: App {
@@ -13,27 +18,46 @@ struct NixAppStoreApp: App {
     var body: some Scene {
         Window("Nix App Store", id: "store") {
             ContentView(viewModel: viewModel)
-                .background(SeamlessWindowConfigurator())
                 .onAppear {
                     appDelegate.bind(viewModel: viewModel)
                 }
         }
         .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 980, height: 680)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Install from GitHub or Flake...") {
-                    viewModel.showCustomFlakeSheet = true
+                Button("Search or Install from URL…") {
+                    viewModel.selectedTab = .apps
+                    NotificationCenter.default.post(name: .focusUnifiedInput, object: nil)
                 }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .keyboardShortcut("k", modifiers: .command)
+
+                Button("Open .dmg File…") {
+                    openDmgPicker()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Divider()
 
                 Button("Check for Updates") {
-                    viewModel.selectedTab = .updates
+                    viewModel.selectedTab = .apps
                     viewModel.checkForUpdates()
                 }
                 .keyboardShortcut("r", modifiers: .command)
             }
+        }
+    }
+
+    private func openDmgPicker() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [DmgDefaultHandler.udifType, DmgDefaultHandler.dmgExtensionType]
+        panel.prompt = "Inspect .dmg"
+        if panel.runModal() == .OK, let url = panel.url {
+            viewModel.handleIncomingDmgFile(url)
         }
     }
 }
@@ -49,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if pendingUpdateAll {
             pendingUpdateAll = false
             Task { @MainActor in
-                viewModel.selectedTab = .updates
+                viewModel.selectedTab = .apps
                 viewModel.updateAll()
             }
         }
@@ -93,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             if let vm = self?.viewModel {
                 Task { @MainActor in
-                    vm.selectedTab = .updates
+                    vm.selectedTab = .apps
                     vm.updateAll()
                 }
             } else {

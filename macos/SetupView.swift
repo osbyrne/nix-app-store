@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private final class SetupViewState: ObservableObject {
+private final class SettingsViewState: ObservableObject {
     @Published var editFlakePath: String = ""
     @Published var editHostName: String = ""
     @Published var editAllowUnfree: Bool = true
@@ -18,22 +18,13 @@ private final class SetupViewState: ObservableObject {
     @Published var developerFeedback: String?
 }
 
-struct SetupView: View {
+struct SettingsView: View {
     @ObservedObject var viewModel: StoreViewModel
-    @StateObject private var state = SetupViewState()
+    @StateObject private var state = SettingsViewState()
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Setup & System")
-                        .font(.largeTitle.bold())
-                    Text("Bootstrap Determinate Nix and nix-darwin, configure notifications, and generate nix-app-store:// landing page links.")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-
-                statusBannerCard
+            VStack(alignment: .leading, spacing: 22) {
                 environmentChecklistSection
                 configurationSection
                 ExternalSourcesSection(viewModel: viewModel)
@@ -42,12 +33,24 @@ struct SetupView: View {
                 developerOptionsSection
             }
             .padding(.horizontal, 24)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .padding(.top, 10)
+            .padding(.bottom, 84)
+        }
+        .softScrollEdgeEffects()
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    viewModel.refreshLocalState()
+                } label: {
+                    Label("Re-check", systemImage: "arrow.clockwise")
+                }
+                .help("Re-check environment and .dmg handler status")
+            }
         }
         .task {
             syncFieldsFromConfig()
             refreshGeneratedLink()
+            viewModel.refreshDmgHandlerStatus()
         }
         .onChange(of: viewModel.config) { _, _ in
             syncFieldsFromConfig()
@@ -59,35 +62,10 @@ struct SetupView: View {
         .onChange(of: state.linkAppName) { _, _ in refreshGeneratedLink() }
     }
 
-    private var statusBannerCard: some View {
-        HStack(spacing: 10) {
-            PhaseStatusView(viewModel: viewModel)
-            Spacer()
-            if viewModel.phase != .idle && !viewModel.isBusy {
-                Button("Dismiss") {
-                    viewModel.dismissPhase()
-                }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
-            }
-        }
-        .padding(12)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(10)
-    }
-
     private var environmentChecklistSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Mac Environment")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    viewModel.refreshLocalState()
-                } label: {
-                    Label("Re-check", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
-            }
+            Text("Setup Checklist")
+                .font(.headline)
 
             statusCard(
                 title: "Determinate Nix",
@@ -102,7 +80,7 @@ struct SetupView: View {
                         viewModel.installDeterminateNix()
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                    .disabled(viewModel.isBusy)
+                    .disabled(viewModel.isActive(targetKey: "install-determinate-nix"))
                 }
             }
 
@@ -117,7 +95,7 @@ struct SetupView: View {
                     viewModel.bootstrapNixDarwin()
                 }
                 .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                .disabled(viewModel.isBusy || !viewModel.envStatus.nixInstalled)
+                .disabled(!viewModel.envStatus.nixInstalled || viewModel.isActive(targetKey: "bootstrap-nix-darwin"))
             }
 
             statusCard(
@@ -131,7 +109,6 @@ struct SetupView: View {
                             viewModel.initializeManagedFlakeOnly()
                         }
                         .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                        .disabled(viewModel.isBusy)
                     }
                     Button("Reveal in Finder") {
                         let url = viewModel.config.flakeDirectoryURL
@@ -141,6 +118,25 @@ struct SetupView: View {
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     .disabled(!FileManager.default.fileExists(atPath: viewModel.config.flakeDirectoryURL.path))
+                }
+            }
+
+            statusCard(
+                title: "Default .dmg Handler",
+                subtitle: dmgHandlerSubtitle,
+                isComplete: viewModel.isDefaultDmgHandler
+            ) {
+                if viewModel.isDefaultDmgHandler {
+                    Button("Restore DiskImageMounter") {
+                        viewModel.restoreDiskImageMounter()
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
+                } else {
+                    Button("Set as Default for .dmg") {
+                        viewModel.setAsDefaultDmgHandler()
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                    .disabled(!DmgDefaultHandler.isBundledApp)
                 }
             }
 
@@ -168,25 +164,57 @@ struct SetupView: View {
                 subtitle: selfInstallSubtitle,
                 isComplete: viewModel.isNixManagedSelf
             ) {
-                if !viewModel.isNixManagedSelf && !viewModel.selfBundlePath.isEmpty && viewModel.envStatus.nixInstalled {
-                    Button("Move to Nix") {
-                        viewModel.showMoveToNixConfirmation = true
+                HStack(spacing: 8) {
+                    if let action = viewModel.storeUpdate.action {
+                        let label: String = {
+                            switch action {
+                            case .restart: return "Update & Restart"
+                            case .updateInput: return "Update Store"
+                            }
+                        }()
+                        Button(label) {
+                            viewModel.applyStoreUpdate()
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                    } else {
+                        Button(viewModel.storeUpdate.checking ? "Checking…" : "Check Update") {
+                            viewModel.checkStoreUpdate()
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
+                        .disabled(viewModel.storeUpdate.checking)
                     }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                    .disabled(viewModel.isBusy)
+
+                    if !viewModel.isNixManagedSelf && !viewModel.selfBundlePath.isEmpty && viewModel.envStatus.nixInstalled {
+                        Button("Move to Nix") {
+                            viewModel.showMoveToNixConfirmation = true
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                        .disabled(viewModel.isBusy)
+                    }
                 }
             }
         }
     }
 
+    private var dmgHandlerSubtitle: String {
+        if !DmgDefaultHandler.isBundledApp {
+            return "Run Nix App Store from a .app bundle to register as the default handler for .dmg files."
+        }
+        if viewModel.isDefaultDmgHandler {
+            return "Double-clicking a .dmg opens in Nix App Store to install declaratively (DiskImageMounter remains available per file)."
+        }
+        return "Currently handled by \(viewModel.currentDmgHandlerName). Set Nix App Store as default so downloaded .dmg apps are managed by Nix."
+    }
+
     private var selfInstallSubtitle: String {
+        let verNote = viewModel.storeUpdate.message
         if viewModel.isNixManagedSelf {
-            return "Managed by Nix (installed from prebuilt binaries in /nix/store)."
+            return "Managed by Nix (/nix/store) · \(verNote)"
         }
         if !viewModel.selfBundlePath.isEmpty {
-            return "Standalone app (\(viewModel.selfBundlePath)). Move it into Nix to manage and update declaratively without compiling."
+            return "Standalone app · \(verNote). Move to Nix to manage declaratively without compiling."
         }
-        return "Running outside an .app bundle."
+        return "Running outside an .app bundle · \(verNote)"
     }
 
     private var flakeSubtitle: String {
@@ -210,7 +238,7 @@ struct SetupView: View {
                         .frame(width: 110, alignment: .trailing)
                     TextField("~/.config/nix-app-store", text: $state.editFlakePath)
                         .textFieldStyle(.roundedBorder)
-                    Button("Choose...") {
+                    Button("Choose…") {
                         pickFlakeDirectory()
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
@@ -241,10 +269,11 @@ struct SetupView: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.secondary)
                         }
-                        .foregroundColor(.primary.opacity(0.88))
+                        .foregroundColor(.primary.opacity(0.9))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -276,9 +305,8 @@ struct SetupView: View {
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 }
             }
-            .padding(14)
-            .background(Color(NSColor.controlBackgroundColor))
-            .cornerRadius(10)
+            .padding(16)
+            .translucentSurface(cornerRadius: 14)
         }
     }
 
@@ -293,13 +321,14 @@ struct SetupView: View {
                     .foregroundColor(.secondary)
 
                 PillSegmentedControl(
-                    options: StoreAppKind.allCases,
+                    options: StoreAppKind.linkBuilderCases,
                     selection: $state.linkTargetKind
                 ) { kind in
                     switch kind {
                     case .githubRelease: return "GitHub Release"
                     case .flake: return "Custom Flake"
                     case .nixpkgs: return "nixpkgs Package"
+                    case .directDmg: return "Direct DMG"
                     }
                 }
 
@@ -336,10 +365,9 @@ struct SetupView: View {
                 Text(state.generatedURL)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
-                    .padding(8)
+                    .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(NSColor.textBackgroundColor))
-                    .cornerRadius(6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
 
                 HStack(spacing: 8) {
                     Button("Copy nix-app-store:// URL") {
@@ -364,9 +392,8 @@ struct SetupView: View {
                     }
                 }
             }
-            .padding(14)
-            .background(Color(NSColor.controlBackgroundColor))
-            .cornerRadius(10)
+            .padding(16)
+            .translucentSurface(cornerRadius: 14)
         }
     }
 
@@ -382,8 +409,7 @@ struct SetupView: View {
                     .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(NSColor.textBackgroundColor))
-                    .cornerRadius(6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
 
                 Button("Copy Module Snippet") {
                     copyToPasteboard(viewModel.dotfilesSnippet, label: "Copied Nix module snippet")
@@ -396,7 +422,7 @@ struct SetupView: View {
     }
 
     private var developerOptionsSection: some View {
-        DisclosureGroup("Developer Options") {
+        DisclosureGroup("Developer Options & Logs") {
             VStack(alignment: .leading, spacing: 10) {
                 Text(
                     viewModel.logs.isEmpty
@@ -444,8 +470,7 @@ struct SetupView: View {
                             .padding(8)
                         }
                         .frame(height: 180)
-                        .background(Color(NSColor.textBackgroundColor))
-                        .cornerRadius(6)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
                         .onChange(of: viewModel.logs.count) { _, count in
                             if count > 0 {
                                 proxy.scrollTo(count - 1, anchor: .bottom)
@@ -454,10 +479,9 @@ struct SetupView: View {
                     }
                 }
             }
-            .padding(12)
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(NSColor.controlBackgroundColor))
-            .cornerRadius(8)
+            .translucentSurface(cornerRadius: 12)
             .padding(.top, 6)
         }
         .font(.subheadline.weight(.medium))
@@ -487,9 +511,8 @@ struct SetupView: View {
 
             action()
         }
-        .padding(12)
-        .background(Color(NSColor.controlBackgroundColor))
-        .cornerRadius(10)
+        .padding(14)
+        .translucentSurface(cornerRadius: 14)
     }
 
     private func intervalLabel(_ hours: Int) -> String {
@@ -516,6 +539,7 @@ struct SetupView: View {
         case .githubRelease: target = state.linkGithubRepo
         case .flake: target = state.linkFlakeURL
         case .nixpkgs: target = state.linkPkgAttr
+        case .directDmg: target = ""
         }
         let name = state.linkAppName
         Task {
