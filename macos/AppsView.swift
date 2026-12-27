@@ -1403,7 +1403,9 @@ struct AppsView: View {
         isQueued: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        if isUpdating {
+        let isUpdatingAll = viewModel.isActive(targetKey: "update-all")
+        let isQueuedAll = viewModel.isQueued(targetKey: "update-all")
+        if isUpdating || isUpdatingAll {
             Button {} label: {
                 HStack(spacing: 5) {
                     ProgressView().controlSize(.mini)
@@ -1424,6 +1426,16 @@ struct AppsView: View {
             }
             .buttonStyle(TintedCapsuleButtonStyle(variant: .queued))
             .help("Click to cancel from queue")
+        } else if isQueuedAll {
+            Button {} label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("Queued")
+                }
+            }
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .queued))
+            .disabled(true)
         } else {
             Button(label, action: action)
                 .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))

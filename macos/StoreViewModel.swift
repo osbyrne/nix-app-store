@@ -8,7 +8,7 @@ final class StoreViewModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var defaultHostName: String = "mac"
-    @Published var appVersion: String = "0.11.0"
+    @Published var appVersion: String = Bundle.main.appShortVersion
     @Published var envStatus = EnvironmentStatus()
     @Published var manifest = StoreManifest()
     @Published var externalSources: [ExternalPackageSource] = []
@@ -53,12 +53,16 @@ final class StoreViewModel: ObservableObject {
     @Published var showExternalSourceSheet: Bool = false
     @Published var showMoveToNixConfirmation: Bool = false
     @Published var deepLinkError: String?
+    @Published var showDeveloperLogs: Bool = false
+    @Published var scrollToLogsTrigger: Int = 0
 
     let core = CoreClient()
+    let queryCore = CoreClient()
     private var hasBootstrapped = false
     private var isQueueRunnerActive = false
     private var autoDismissTask: Task<Void, Never>?
     private var debouncedSearchTask: Task<Void, Never>?
+    private var searchGeneration: Int = 0
     private static let promptedDmgDefaultsKey = "hasPromptedForDefaultDmgHandler"
 
     init() {
@@ -67,9 +71,25 @@ final class StoreViewModel: ObservableObject {
                 self?.appendLog(line)
             }
         }
+        queryCore.setLogHandler { [weak self] line in
+            Task { @MainActor in
+                self?.appendLog(line)
+            }
+        }
         Task {
             await bootstrap()
         }
+    }
+
+    func shutdownWorkers() {
+        core.shutdown()
+        queryCore.shutdown()
+    }
+
+    func openLogs() {
+        showDeveloperLogs = true
+        selectedTab = .settings
+        scrollToLogsTrigger += 1
     }
 
     var isBusy: Bool { phase.isBusy || !activeOperations.isEmpty }
@@ -457,9 +477,16 @@ final class StoreViewModel: ObservableObject {
         guard !trimmed.isEmpty else { return .empty }
         let lower = trimmed.lowercased()
 
-        // Local .dmg path (pasted or dragged path string)
-        let expandedPath = NSString(string: trimmed).expandingTildeInPath
-        if lower.hasSuffix(".dmg"), FileManager.default.fileExists(atPath: expandedPath) {
+        // Local .dmg path (pasted or dragged path string, including quoted or backslash-escaped paths)
+        var unquoted = trimmed
+        if (unquoted.hasPrefix("'") && unquoted.hasSuffix("'"))
+            || (unquoted.hasPrefix("\"") && unquoted.hasSuffix("\"")),
+           unquoted.count >= 2 {
+            unquoted = String(unquoted.dropFirst().dropLast())
+        }
+        let unescaped = unquoted.replacingOccurrences(of: "\\ ", with: " ")
+        let expandedPath = NSString(string: unescaped).expandingTildeInPath
+        if expandedPath.lowercased().hasSuffix(".dmg"), FileManager.default.fileExists(atPath: expandedPath) {
             return .dmgFile(URL(fileURLWithPath: expandedPath))
         }
         if lower.hasPrefix("file://"), let fileURL = URL(string: trimmed),
@@ -567,7 +594,7 @@ final class StoreViewModel: ObservableObject {
         appendLog("Received deep link: \(url.absoluteString)")
         Task {
             do {
-                let (parsed, _) = try await core.callDecoded(
+                let (parsed, _) = try await queryCore.callDecoded(
                     ParsedDeepLinkPayload.self,
                     op: "parse_link",
                     params: ["input": url.absoluteString]
@@ -581,7 +608,7 @@ final class StoreViewModel: ObservableObject {
     }
 
     func parseCustomInstallInput(_ input: String, customName: String) async throws -> ParsedDeepLinkPayload {
-        let (parsed, _) = try await core.callDecoded(
+        let (parsed, _) = try await queryCore.callDecoded(
             ParsedDeepLinkPayload.self,
             op: "parse_link",
             params: ["input": input, "customName": customName]
@@ -613,7 +640,7 @@ final class StoreViewModel: ObservableObject {
 
     func buildInstallLink(kind: StoreAppKind, target: String, name: String) async -> BuiltInstallLink? {
         do {
-            let (built, _) = try await core.callDecoded(
+            let (built, _) = try await queryCore.callDecoded(
                 BuiltInstallLink.self,
                 op: "build_link",
                 params: ["kind": kind.rawValue, "target": target, "name": name]
@@ -627,33 +654,36 @@ final class StoreViewModel: ObservableObject {
     func searchNixpkgsNow(queryOverride: String? = nil) {
         let query = (queryOverride ?? searchFilterText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
+            searchGeneration += 1
             liveSearchResults = []
             searchError = nil
+            isSearchingNixpkgs = false
             return
         }
         guard envStatus.nixInstalled else {
             searchError = "Install Determinate Nix in Settings to search nixpkgs."
             return
         }
+        searchGeneration += 1
+        let generation = searchGeneration
         isSearchingNixpkgs = true
         searchError = nil
 
         Task {
             do {
-                let (results, _) = try await core.callDecoded(
+                let (results, _) = try await queryCore.callDecoded(
                     [CatalogApp].self,
                     op: "search_nixpkgs",
                     params: ["config": configDict(), "query": query]
                 )
-                // Discard stale results if user already changed the input
-                guard self.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                guard self.searchGeneration == generation else { return }
                 isSearchingNixpkgs = false
                 liveSearchResults = results
                 if results.isEmpty {
                     searchError = "No nixpkgs packages matched \"\(query)\"."
                 }
             } catch {
-                guard self.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                guard self.searchGeneration == generation else { return }
                 isSearchingNixpkgs = false
                 searchError = error.localizedDescription
             }
@@ -1147,7 +1177,7 @@ final class StoreViewModel: ObservableObject {
                 updateDockBadge()
             }
             do {
-                let (reply, _) = try await core.callDecoded(
+                let (reply, _) = try await queryCore.callDecoded(
                     StoreUpdateReply.self,
                     op: "check_store_update",
                     params: ["config": configDict()]

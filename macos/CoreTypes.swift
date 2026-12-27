@@ -1,5 +1,12 @@
 import Foundation
 
+extension Bundle {
+    var appShortVersion: String {
+        (object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.0.0"
+    }
+}
+
 struct AppConfig: Codable, Equatable {
     var flakePath: String = "~/.config/nix-app-store"
     var hostName: String = "mac"
@@ -321,7 +328,7 @@ enum StoreUpdateAction: Equatable {
 }
 
 struct StoreSelfUpdateState: Equatable {
-    var current: String = "0.11.0"
+    var current: String = Bundle.main.appShortVersion
     var channel: String = "github"
     var action: StoreUpdateAction? = nil
     var message: String = "Check for app updates"

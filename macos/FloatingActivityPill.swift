@@ -21,17 +21,9 @@ struct FloatingActivityPill: View {
     var body: some View {
         Group {
             if isVisible {
-                #if compiler(>=6.2)
-                if #available(macOS 26.0, *) {
-                    GlassEffectContainer(spacing: 10) {
-                        pillStack
-                    }
-                } else {
+                GlassEffectContainer(spacing: 10) {
                     pillStack
                 }
-                #else
-                pillStack
-                #endif
             }
         }
         .padding(.horizontal, 20)
@@ -65,7 +57,8 @@ struct FloatingActivityPill: View {
                     Text(primaryStatusTitle)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(primaryStatusColor)
-                        .lineLimit(1)
+                        .lineLimit(isFailedPhase ? 2 : 1)
+                        .frame(maxWidth: isFailedPhase ? 420 : nil, alignment: .leading)
 
                     if !viewModel.queuedOperations.isEmpty {
                         Text("+\(viewModel.queuedOperations.count) queued")
@@ -104,7 +97,7 @@ struct FloatingActivityPill: View {
             } else {
                 if case .failed = viewModel.phase {
                     Button("Logs") {
-                        viewModel.selectedTab = .settings
+                        viewModel.openLogs()
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
                 }
@@ -156,7 +149,7 @@ struct FloatingActivityPill: View {
                 }
                 Button("Logs") {
                     isExpanded = false
-                    viewModel.selectedTab = .settings
+                    viewModel.openLogs()
                 }
                 .buttonStyle(.plain)
                 .font(.caption.weight(.semibold))
@@ -273,6 +266,11 @@ struct FloatingActivityPill: View {
         case .failed: return .red
         default: return .primary
         }
+    }
+
+    private var isFailedPhase: Bool {
+        if case .failed = viewModel.phase { return true }
+        return false
     }
 
     private var pillTint: Color? {

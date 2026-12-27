@@ -489,7 +489,7 @@ pub fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<Store
                 }
             }
         }
-        if entry.kind == .GithubRelease {
+        if entry.kind == .GithubRelease || entry.kind == .DirectDmg {
             let clean = ascii_lower(entry.name.replace(" ", "-"))
             if clean == lowered {
                 return .Some(entry.clone())

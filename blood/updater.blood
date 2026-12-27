@@ -444,6 +444,11 @@ pub fn install_app(
             write_managed_flake(config, manifest, true)?
             emit_log(log, "Updated Nix App Store flake.nix.")
         }
+        if !copied_local_dmg.is_empty() && file_exists(std.path.join(config.flake_path, ".git")) {
+            let _ = try { run_capturing("git", ["add", "-f", copied_local_dmg.clone()], config.flake_path, [])? } catch {
+                _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+            }
+        }
         apply_configuration(config, request.kind == .Flake, log)?
         emit_log(log, "Successfully installed ${entry.name}.")
         .Ok(entry)

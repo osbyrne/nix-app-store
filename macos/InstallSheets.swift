@@ -208,10 +208,12 @@ struct DmgInstallSheet: View {
             }
 
             HStack(spacing: 10) {
-                Button("Mount with DiskImageMounter") {
-                    onOpenDiskImageMounter()
+                if inspection.hasAppBundle {
+                    Button("Mount with DiskImageMounter") {
+                        onOpenDiskImageMounter()
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                 }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
 
                 Spacer()
 
@@ -224,6 +226,12 @@ struct DmgInstallSheet: View {
                 if let chosen = selectedStrategy, inspection.hasAppBundle {
                     Button("Install with Nix") {
                         onInstall(chosen)
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Open with DiskImageMounter") {
+                        onOpenDiskImageMounter()
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                     .keyboardShortcut(.defaultAction)

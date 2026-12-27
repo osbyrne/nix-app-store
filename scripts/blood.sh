@@ -49,7 +49,7 @@ case "${1:-run}" in
     exec /usr/bin/swiftc \
       -typecheck \
       -parse-as-library \
-      -target arm64-apple-macosx15.0 \
+      -target arm64-apple-macosx26.0 \
       -sdk "$SDKROOT" \
       "$root"/macos/*.swift
     ;;
@@ -68,8 +68,11 @@ esac
 app="$root/target/release/Nix App Store.app"
 bin="$app/Contents/MacOS"
 fw="$app/Contents/Frameworks"
+app_version="$(tr -d '[:space:]' < "$root/versionnumber.txt")"
 mkdir -p "$bin" "$fw" "$app/Contents/Resources"
 cp "$root/Resources/Info.plist" "$app/Contents/"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $app_version" "$app/Contents/Info.plist"
+cp "$root/versionnumber.txt" "$app/Contents/Resources/versionnumber.txt"
 if [ -f "$root/Resources/AppIcon.icns" ]; then
   cp "$root/Resources/AppIcon.icns" "$app/Contents/Resources/"
 fi
@@ -111,7 +114,7 @@ fi
   -O \
   -whole-module-optimization \
   -parse-as-library \
-  -target arm64-apple-macosx15.0 \
+  -target arm64-apple-macosx26.0 \
   -sdk "$SDKROOT" \
   -framework SwiftUI \
   -framework AppKit \

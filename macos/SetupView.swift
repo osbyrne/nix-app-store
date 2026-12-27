@@ -23,20 +23,37 @@ struct SettingsView: View {
     @StateObject private var state = SettingsViewState()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                environmentChecklistSection
-                configurationSection
-                ExternalSourcesSection(viewModel: viewModel)
-                landingPageLinkBuilderSection
-                existingDotfilesSection
-                developerOptionsSection
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    environmentChecklistSection
+                    configurationSection
+                    ExternalSourcesSection(viewModel: viewModel)
+                    landingPageLinkBuilderSection
+                    existingDotfilesSection
+                    developerOptionsSection
+                        .id("developer-logs")
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 10)
+                .padding(.bottom, 84)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 10)
-            .padding(.bottom, 84)
+            .softScrollEdgeEffects()
+            .onChange(of: viewModel.scrollToLogsTrigger) { _, _ in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    scrollProxy.scrollTo("developer-logs", anchor: .bottom)
+                }
+            }
+            .onAppear {
+                if viewModel.showDeveloperLogs {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            scrollProxy.scrollTo("developer-logs", anchor: .bottom)
+                        }
+                    }
+                }
+            }
         }
-        .softScrollEdgeEffects()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -422,7 +439,7 @@ struct SettingsView: View {
     }
 
     private var developerOptionsSection: some View {
-        DisclosureGroup("Developer Options & Logs") {
+        DisclosureGroup("Developer Options & Logs", isExpanded: $viewModel.showDeveloperLogs) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(
                     viewModel.logs.isEmpty

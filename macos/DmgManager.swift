@@ -171,9 +171,7 @@ struct DmgInspectionResult: Identifiable {
                 targetSummary: "github:\(repo) (Release)",
                 isThirdParty: true,
                 githubRepo: repo,
-                assetName: fileName,
-                assetSha256: sha256,
-                description: "Installed from GitHub Release (\(fileName))"
+                description: "Installed from GitHub Release (\(repo))"
             )
         case .directUrl:
             guard let url = directDownloadURL, !url.isEmpty else { return nil }

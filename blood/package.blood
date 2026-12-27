@@ -1,6 +1,5 @@
 Package {
     name: "nix_app_store"
-    version: "0.11.0"
     caps: [.Process, .Stdio, .Env, .Fs, .Clock]
     entry: "nix_app_store.main"
     ffi: Ffi {

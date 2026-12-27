@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        viewModel?.core.shutdown()
+        viewModel?.shutdownWorkers()
     }
 
     private func enqueueOrDispatch(url: URL) {

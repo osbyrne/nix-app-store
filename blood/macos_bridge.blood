@@ -38,7 +38,7 @@ pub fn mac_bridge_bundle_path() -> str needs { MacBridgeSys } {
     ""
 }
 
-pub fn mac_bridge_updater_call(request_json: str) -> str needs { MacBridgeSys } {
+pub fn mac_bridge_updater_call(request_json: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, MacBridgeSys } {
     if std.os.target() is .MacOs {
         let req = std.bytes.of_str(request_json)
         let buf = std.buf.filled<u8>(65536, 0u8)
@@ -51,5 +51,5 @@ pub fn mac_bridge_updater_call(request_json: str) -> str needs { MacBridgeSys } 
         let view = std.buf.slice<u8>(buf, 0, len)
         return std.text.from_utf8_lossy(view)
     }
-    "{\"channel\":\"nix\",\"current\":${std.json.encode(APP_VERSION)},\"managed\":false,\"input\":\"\"}"
+    "{\"channel\":\"nix\",\"current\":${std.json.encode(app_version())},\"managed\":false,\"input\":\"\"}"
 }

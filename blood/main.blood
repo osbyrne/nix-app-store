@@ -11,7 +11,8 @@ pub fn main() -> u8 {
                 return run_worker_loop()
             }
             if a == "--version" {
-                let out = std.bytes.of_str("nix-app-store-core $APP_VERSION\n")
+                let ver = app_version()
+                let out = std.bytes.of_str("nix-app-store-core $ver\n")
                 let _ = try { std.sys.Stdio.write_out(out.view_of())? } catch { _ => () }
                 return 0u8
             }

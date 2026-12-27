@@ -1,8 +1,41 @@
 namespace nix_app_store
 
-pub const APP_VERSION: str = "0.11.0"
 pub const UPDATER_REPOSITORY: str = "osbyrne/nix-app-store"
 pub const UPDATER_DMG_PATTERN: str = "NixAppStore-{version}-macos-arm64.dmg"
+
+pub fn app_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let from_env = (std.sys.Env.var("NIX_APP_STORE_VERSION") ?? "").trim()
+    if !from_env.is_empty() { return from_env }
+
+    let candidates: Vec<str> = []
+    let exe = try { std.sys.Process.self_path()? } catch { _ => "" }
+    let resolved_exe = if !exe.is_empty() {
+        try { std.sys.Fs.resolve(exe)? } catch { _ => exe.clone() }
+    } else { "" }
+    if !resolved_exe.is_empty() {
+        let exe_dir = try { std.path.parent(resolved_exe)? } catch { _ => "" }
+        if !exe_dir.is_empty() {
+            candidates.push(std.path.join(exe_dir, "../Resources/versionnumber.txt"))
+            candidates.push(std.path.join(exe_dir, "versionnumber.txt"))
+            candidates.push(std.path.join(exe_dir, "../share/nix-app-store/versionnumber.txt"))
+            candidates.push(std.path.join(exe_dir, "../../share/nix-app-store/versionnumber.txt"))
+        }
+    }
+    candidates.push("versionnumber.txt")
+    candidates.push("../versionnumber.txt")
+
+    for path in candidates {
+        let text = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => ""
+            std.Malformed { .. } => ""
+        }
+        let cleaned = text.trim()
+        if !cleaned.is_empty() {
+            return cleaned
+        }
+    }
+    "0.0.0-dev"
+}
 
 @derive(Copy, Eq)
 pub enum StoreUpdateChannel {
@@ -20,7 +53,7 @@ pub enum StoreUpdateAction {
 @derive(Eq)
 pub struct StoreSelfUpdateInfo {
     pub channel: StoreUpdateChannel = .Github
-    pub current: str = APP_VERSION
+    pub current: str = "0.0.0"
     pub action: StoreUpdateAction = .None
     pub message: str = "Check for app updates"
     pub checking: bool = false
@@ -37,7 +70,7 @@ pub fn parse_store_update_json(json_str: str) -> StoreSelfUpdateInfo fails { OpE
     }
     let ch = jstr(root, "channel")
     let cur = jstr(root, "current")
-    let current = if cur.is_empty() { APP_VERSION } else { cur }
+    let current = if cur.is_empty() { "0.0.0" } else { cur }
 
     if ch == "github" {
         let avail = jstr(root, "available")
@@ -88,13 +121,14 @@ pub fn parse_store_update_json(json_str: str) -> StoreSelfUpdateInfo fails { OpE
 }
 
 pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateInfo needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ver = app_version()
     let self_exe = try { std.sys.Process.self_path()? } catch { _ => "" }
     if !is_nix_managed_executable(self_exe) {
         return StoreSelfUpdateInfo {
             channel: .Github
-            current: APP_VERSION
+            current: ver.clone()
             action: .None
-            message: "$APP_VERSION · Bundle libmac_app_updater.dylib to check GitHub releases."
+            message: "$ver · Bundle libmac_app_updater.dylib to check GitHub releases."
             checking: false
             checked: true
         }
@@ -123,9 +157,9 @@ pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateI
                 if owner == "osbyrne" && repo == "nix-app-store" {
                     return StoreSelfUpdateInfo {
                         channel: .Nix
-                        current: APP_VERSION
+                        current: ver.clone()
                         action: .UpdateInput { input: inp_name.clone() }
-                        message: "$APP_VERSION · Managed by Nix ($inp_name)"
+                        message: "$ver · Managed by Nix ($inp_name)"
                         checking: false
                         checked: true
                     }
@@ -135,9 +169,9 @@ pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateI
     }
     StoreSelfUpdateInfo {
         channel: .Nix
-        current: APP_VERSION
+        current: ver.clone()
         action: .None
-        message: "$APP_VERSION · Update through the owning Nix profile or flake."
+        message: "$ver · Update through the owning Nix profile or flake."
         checking: false
         checked: true
     }
@@ -353,7 +387,7 @@ fn encode_local_state_json(
         "\"config\":${encode_config_json_compact(cfg)}",
         jstr_field("defaultStorePath", default_store_path()),
         jstr_field("defaultHostName", default_host_name()),
-        jstr_field("appVersion", APP_VERSION),
+        jstr_field("appVersion", app_version()),
         "\"envStatus\":${encode_env_status_json(env_st)}",
         "\"manifest\":${encode_manifest_json_compact(manifest)}",
         "\"externalCatalog\":${encode_external_catalog_json_compact(ext_cat)}",

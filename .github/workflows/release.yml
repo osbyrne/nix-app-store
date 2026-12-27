@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional version override for manual build (defaults to Info.plist)"
+        description: "Optional version override for manual build (defaults to versionnumber.txt)"
         required: false
         type: string
 
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
 
     steps:
@@ -44,7 +44,7 @@ jobs:
           elif [[ -n "$INPUT_VERSION" ]]; then
             VERSION="${INPUT_VERSION#v}"
           else
-            VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)"
+            VERSION="$(tr -d '[:space:]' < versionnumber.txt)"
           fi
           [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"

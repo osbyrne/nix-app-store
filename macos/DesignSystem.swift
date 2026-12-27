@@ -216,69 +216,25 @@ extension View {
     @ViewBuilder
     func liquidGlassSurface(cornerRadius: CGFloat = 22, interactive: Bool = false, tint: Color? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            if let tint {
-                if interactive {
-                    self.glassEffect(.regular.tint(tint).interactive(), in: shape)
-                } else {
-                    self.glassEffect(.regular.tint(tint), in: shape)
-                }
+        if let tint {
+            if interactive {
+                self.glassEffect(.regular.tint(tint).interactive(), in: shape)
             } else {
-                if interactive {
-                    self.glassEffect(.regular.interactive(), in: shape)
-                } else {
-                    self.glassEffect(.regular, in: shape)
-                }
+                self.glassEffect(.regular.tint(tint), in: shape)
             }
         } else {
-            fallbackGlassSurface(shape: shape, tint: tint)
-        }
-        #else
-        fallbackGlassSurface(shape: shape, tint: tint)
-        #endif
-    }
-
-    private func fallbackGlassSurface(shape: RoundedRectangle, tint: Color?) -> some View {
-        self
-            .background {
-                shape
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        if let tint {
-                            shape.fill(tint.opacity(0.12))
-                        }
-                    }
+            if interactive {
+                self.glassEffect(.regular.interactive(), in: shape)
+            } else {
+                self.glassEffect(.regular, in: shape)
             }
-            .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.28),
-                            Color.white.opacity(0.08)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-            )
-            .shadow(color: Color.black.opacity(0.22), radius: 18, x: 0, y: 8)
+        }
     }
 
-    /// Soft edge blur beneath toolbar and bottom overlay on macOS 26+.
-    @ViewBuilder
+    /// Soft edge blur beneath toolbar and bottom overlay.
     func softScrollEdgeEffects() -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            self
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
-        } else {
-            self
-        }
-        #else
         self
-        #endif
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
     }
 }
