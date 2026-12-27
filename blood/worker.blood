@@ -15,14 +15,14 @@ pub fn app_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if !resolved_exe.is_empty() {
         let exe_dir = try { std.path.parent(resolved_exe)? } catch { _ => "" }
         if !exe_dir.is_empty() {
-            candidates.push(std.path.join(exe_dir, "../Resources/versionnumber.txt"))
-            candidates.push(std.path.join(exe_dir, "versionnumber.txt"))
-            candidates.push(std.path.join(exe_dir, "../share/nix-app-store/versionnumber.txt"))
-            candidates.push(std.path.join(exe_dir, "../../share/nix-app-store/versionnumber.txt"))
+            candidates.push(std.path.join(exe_dir, "../Resources/VERSION"))
+            candidates.push(std.path.join(exe_dir, "VERSION"))
+            candidates.push(std.path.join(exe_dir, "../share/nix-app-store/VERSION"))
+            candidates.push(std.path.join(exe_dir, "../../share/nix-app-store/VERSION"))
         }
     }
-    candidates.push("versionnumber.txt")
-    candidates.push("../versionnumber.txt")
+    candidates.push("VERSION")
+    candidates.push("../VERSION")
 
     for path in candidates {
         let text = try { std.sys.Fs.read_text(path)? } catch {

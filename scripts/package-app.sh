@@ -10,7 +10,7 @@ VERSION="${1:-}"
 OUT_DIR="${2:-$ROOT_DIR/dist}"
 
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/versionnumber.txt")"
+  VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
 fi
 VERSION="${VERSION#v}"
 
@@ -69,7 +69,7 @@ APP_DIR="$OUT_DIR/$APP_NAME.app"
 cp -R "$BUILT_APP" "$APP_DIR"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP_DIR/Contents/Info.plist"
-printf '%s\n' "$VERSION" > "$APP_DIR/Contents/Resources/versionnumber.txt"
+printf '%s\n' "$VERSION" > "$APP_DIR/Contents/Resources/VERSION"
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP_DIR/Contents/Info.plist"
 fi

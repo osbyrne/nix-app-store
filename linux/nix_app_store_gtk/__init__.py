@@ -10,8 +10,8 @@ def _read_version() -> str:
         return env_ver
     here = Path(__file__).resolve()
     candidates = [
-        here.parent.parent / "versionnumber.txt",
-        here.parents[2] / "versionnumber.txt",
+        here.parent.parent / "VERSION",
+        here.parents[2] / "VERSION",
     ]
     for path in candidates:
         try:

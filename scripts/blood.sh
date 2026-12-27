@@ -68,11 +68,11 @@ esac
 app="$root/target/release/Nix App Store.app"
 bin="$app/Contents/MacOS"
 fw="$app/Contents/Frameworks"
-app_version="$(tr -d '[:space:]' < "$root/versionnumber.txt")"
+app_version="$(tr -d '[:space:]' < "$root/VERSION")"
 mkdir -p "$bin" "$fw" "$app/Contents/Resources"
 cp "$root/Resources/Info.plist" "$app/Contents/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $app_version" "$app/Contents/Info.plist"
-cp "$root/versionnumber.txt" "$app/Contents/Resources/versionnumber.txt"
+cp "$root/VERSION" "$app/Contents/Resources/VERSION"
 if [ -f "$root/Resources/AppIcon.icns" ]; then
   cp "$root/Resources/AppIcon.icns" "$app/Contents/Resources/"
 fi

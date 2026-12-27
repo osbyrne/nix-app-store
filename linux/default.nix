@@ -17,7 +17,7 @@
   clang,
 }:
 let
-  version = lib.strings.trim (builtins.readFile ../versionnumber.txt);
+  version = lib.strings.trim (builtins.readFile ../VERSION);
   core = stdenv.mkDerivation {
     pname = "nix-app-store-core";
     inherit version;
@@ -89,8 +89,8 @@ stdenv.mkDerivation {
 
     cp "${core}/bin/nix-app-store-core" "$out/libexec/nix-app-store/nix-app-store-core"
     chmod 755 "$out/libexec/nix-app-store/nix-app-store-core"
-    install -Dm644 ${../versionnumber.txt} "$out/libexec/nix-app-store/versionnumber.txt"
-    install -Dm644 ${../versionnumber.txt} "$out/share/nix-app-store/versionnumber.txt"
+    install -Dm644 ${../VERSION} "$out/libexec/nix-app-store/VERSION"
+    install -Dm644 ${../VERSION} "$out/share/nix-app-store/VERSION"
     ln -s "$out/libexec/nix-app-store/nix-app-store-core" "$out/bin/nix-app-store-core"
 
     install -Dm644 dev.osbyrne.NixAppStore.desktop "$out/share/applications/dev.osbyrne.NixAppStore.desktop"

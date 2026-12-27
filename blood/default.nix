@@ -9,7 +9,7 @@
   updater,
 }:
 let
-  version = lib.strings.trim (builtins.readFile ../versionnumber.txt);
+  version = lib.strings.trim (builtins.readFile ../VERSION);
   helper = callPackage updater { inherit blood; };
   core = stdenv.mkDerivation {
     pname = "nix-app-store-core";
@@ -89,7 +89,7 @@ runCommand "nix-app-store-${version}"
     cp ${../Resources/Info.plist} "$app/Contents/Info.plist"
     chmod u+w "$app/Contents/Info.plist"
     sed -i 's|<string>0\.0\.0</string>|<string>${version}</string>|' "$app/Contents/Info.plist"
-    cp ${../versionnumber.txt} "$app/Contents/Resources/versionnumber.txt"
+    cp ${../VERSION} "$app/Contents/Resources/VERSION"
     cp ${../Resources/AppIcon.icns} "$app/Contents/Resources/AppIcon.icns"
     cp ${../Resources/Assets.car} "$app/Contents/Resources/Assets.car"
     cp ${../update-ed25519.pub} "$app/Contents/Resources/update-ed25519.pub"
