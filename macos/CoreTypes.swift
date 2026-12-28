@@ -219,6 +219,40 @@ struct StandaloneAppCandidate: Codable, Identifiable, Equatable {
     var id: String { "\(catalogAttr):\(bundlePath)" }
 }
 
+struct HomebrewPackage: Codable, Identifiable, Equatable {
+    var name: String
+    var isCask: Bool
+    var version: String
+    var nixpkgsAttr: String
+    var displayName: String
+    var summary: String
+    var alreadyInNix: Bool
+
+    var id: String { "\(isCask ? "cask" : "formula"):\(name)" }
+
+    var canMoveToNix: Bool {
+        !nixpkgsAttr.isEmpty && !alreadyInNix
+    }
+}
+
+struct HomebrewStatus: Codable, Equatable {
+    var installed: Bool = false
+    var brewBin: String = ""
+    var prefix: String = ""
+    var managedByNix: Bool = false
+    var taps: [String] = []
+    var packages: [HomebrewPackage] = []
+
+    var migratablePackages: [HomebrewPackage] {
+        packages.filter(\.canMoveToNix)
+    }
+}
+
+struct BrewResolvePayload: Codable {
+    var resolved: [InstallRequest]
+    var unresolved: [String]
+}
+
 struct MoveToApplicationsRequest: Identifiable, Equatable {
     var entry: StoreAppEntry
     var bundlePath: String
@@ -347,6 +381,7 @@ struct CoreStatePayload: Codable {
     var installedBundles: [String: String]
     var duplicates: [DuplicateAppInfo]?
     var migratableStandaloneApps: [StandaloneAppCandidate]?
+    var homebrew: HomebrewStatus?
     var selfBundlePath: String
     var isNixManagedSelf: Bool
     var dotfilesSnippet: String
@@ -374,22 +409,12 @@ enum StorePhase: Equatable {
     }
 }
 
-enum StoreSidebarTab: String, CaseIterable, Identifiable {
-    case apps = "Apps"
-    case settings = "Settings"
-
-    var id: String { rawValue }
-
-    var symbolName: String {
-        switch self {
-        case .apps: return "square.stack.3d.up.fill"
-        case .settings: return "gearshape.fill"
-        }
-    }
-}
-
 enum QueuedOperationKind: Equatable {
     case migrateStandalone(StandaloneAppCandidate)
+    case migrateHomebrew(HomebrewPackage)
+    case removeHomebrewPackage(HomebrewPackage)
+    case adoptHomebrewInNix
+    case uninstallHomebrew
     case install(InstallRequest)
     case remove(StoreAppEntry)
     case updateGithub(entryID: String, displayName: String)
@@ -420,6 +445,7 @@ enum DetectedInputIntent: Equatable {
     case deepLink(String)
     case githubRepo(String)
     case flakeRef(String)
+    case brewFormula(String, [String], Bool)
     case search(String)
 }
 

@@ -26,13 +26,17 @@ struct SettingsView: View {
         ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    environmentChecklistSection
+                    Text("Settings")
+                        .font(.title2.bold())
+
                     configurationSection
                     ExternalSourcesSection(viewModel: viewModel)
                     landingPageLinkBuilderSection
                     existingDotfilesSection
                     developerOptionsSection
                         .id("developer-logs")
+                    environmentChecklistSection
+                        .id("setup-checklist")
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 10)
@@ -44,24 +48,27 @@ struct SettingsView: View {
                     scrollProxy.scrollTo("developer-logs", anchor: .bottom)
                 }
             }
+            .onChange(of: viewModel.scrollToChecklistTrigger) { _, _ in
+                viewModel.pendingScrollToChecklist = false
+                withAnimation(.easeOut(duration: 0.25)) {
+                    scrollProxy.scrollTo("setup-checklist", anchor: .top)
+                }
+            }
             .onAppear {
-                if viewModel.showDeveloperLogs {
+                if viewModel.pendingScrollToChecklist {
+                    viewModel.pendingScrollToChecklist = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            scrollProxy.scrollTo("setup-checklist", anchor: .top)
+                        }
+                    }
+                } else if viewModel.showDeveloperLogs {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                         withAnimation(.easeOut(duration: 0.25)) {
                             scrollProxy.scrollTo("developer-logs", anchor: .bottom)
                         }
                     }
                 }
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    viewModel.refreshLocalState()
-                } label: {
-                    Label("Re-check", systemImage: "arrow.clockwise")
-                }
-                .help("Re-check environment and .dmg handler status")
             }
         }
         .task {
@@ -157,6 +164,28 @@ struct SettingsView: View {
                 }
             }
 
+            if viewModel.homebrew.installed {
+                statusCard(
+                    title: "Homebrew",
+                    subtitle: homebrewSettingsSubtitle,
+                    isComplete: viewModel.homebrew.managedByNix
+                ) {
+                    if viewModel.homebrew.packages.isEmpty {
+                        Button("Delete Homebrew") {
+                            viewModel.showUninstallHomebrewConfirmation = true
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .destructive))
+                        .disabled(viewModel.isActive(targetKey: "uninstall-homebrew"))
+                    } else if !viewModel.homebrew.managedByNix {
+                        Button("Move Homebrew to Nix") {
+                            viewModel.showAdoptHomebrewConfirmation = true
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                        .disabled(viewModel.isActive(targetKey: "adopt-homebrew"))
+                    }
+                }
+            }
+
             statusCard(
                 title: "Background Update Checker",
                 subtitle: viewModel.envStatus.launchAgentInstalled
@@ -211,6 +240,18 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var homebrewSettingsSubtitle: String {
+        let count = viewModel.homebrew.packages.count
+        let prefix = viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix
+        if count == 0 {
+            return "All Homebrew packages moved to Nix. You can safely delete Homebrew from \(prefix)."
+        }
+        if viewModel.homebrew.managedByNix {
+            return "Managed declaratively via nix-darwin (\(count) package\(count == 1 ? "" : "s") remaining)."
+        }
+        return "Detected at \(prefix) (\(count) package\(count == 1 ? "" : "s")). Move packages to Nix or adopt Homebrew declaratively."
     }
 
     private var dmgHandlerSubtitle: String {

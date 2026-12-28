@@ -378,6 +378,7 @@ fn encode_local_state_json(
     let bundles = discover_installed_gui_app_bundles()
     let duplicates = discover_duplicate_standalone_apps(manifest, bundles)
     let migratable = discover_migratable_standalone_apps(manifest, duplicates)
+    let homebrew = inspect_homebrew_status(cfg, manifest, false)
     let bundle_path = mac_bridge_bundle_path()
     let self_exe = try { std.sys.Process.self_path()? } catch { _ => "" }
     let is_nix_self = is_nix_managed_executable(self_exe)
@@ -394,6 +395,7 @@ fn encode_local_state_json(
         "\"installedBundles\":${encode_string_map_json(bundles)}",
         "\"duplicates\":${encode_duplicates_json_compact(duplicates)}",
         "\"migratableStandaloneApps\":${encode_migratable_apps_json_compact(migratable)}",
+        "\"homebrew\":${encode_homebrew_status_json_compact(homebrew)}",
         jstr_field("selfBundlePath", bundle_path),
         "\"isNixManagedSelf\":${if is_nix_self { "true" } else { "false" }}",
         jstr_field("dotfilesSnippet", snippet),
@@ -878,6 +880,86 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             e => { emit_worker_err(op, req_id, e.message); return }
         }
         emit_worker_ok(op, req_id, "Found ${results.len()} package(s).", encode_catalog_apps_json(results))
+        return
+    }
+
+    if op == "scan_homebrew" {
+        let manifest = load_manifest(cfg.flake_path)
+        let hb = inspect_homebrew_status(cfg, manifest, true)
+        emit_worker_ok(op, req_id, "Scanned Homebrew packages.", encode_homebrew_status_json_compact(hb))
+        return
+    }
+
+    if op == "resolve_brew_formulas" {
+        let raw = jstr(req, "input")
+        let res = try { resolve_brew_formulas_to_requests(cfg, raw)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        let req_strs: Vec<str> = []
+        for r in res.resolved {
+            req_strs.push(encode_install_request_json(r))
+        }
+        let data = "{\"resolved\":[${std.text.join(req_strs, ",")}],\"unresolved\":${encode_string_list_json(res.unresolved)}}"
+        emit_worker_ok(op, req_id, "Resolved Homebrew formulas.", data)
+        return
+    }
+
+    if op == "batch_migrate_homebrew_to_nix" {
+        let raw_items = jget(req, "items")
+        let batch: Vec<MigrateHomebrewItem> = []
+        if raw_items is .List { items } {
+            for i in 0..items.len() {
+                let it = items.get(i)
+                let brew_name = jstr(it, "brewName")
+                let attr = jstr(it, "nixpkgsAttr")
+                if !brew_name.is_empty() && !attr.is_empty() {
+                    batch.push(MigrateHomebrewItem {
+                        brew_name
+                        is_cask: jbool(it, "isCask", false)
+                        nixpkgs_attr: attr
+                        display_name: jstr(it, "displayName")
+                        description: jstr(it, "description")
+                    })
+                }
+            }
+        }
+        let migrated = try { batch_migrate_homebrew_to_nix(cfg, batch, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        let count = batch.len()
+        let msg = if count == 1u64 {
+            "Moved ${batch[0].brew_name} from Homebrew to Nix."
+        } else {
+            "Moved $count packages from Homebrew to Nix."
+        }
+        let _ = migrated
+        emit_worker_ok(op, req_id, msg, encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "uninstall_homebrew_package" {
+        let brew_name = jstr(req, "brewName")
+        let is_cask = jbool(req, "isCask", false)
+        let _ = try { uninstall_homebrew_package_only(cfg, brew_name, is_cask, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Removed $brew_name from Homebrew.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "adopt_homebrew_in_nix" {
+        let _ = try { adopt_homebrew_in_nix(cfg, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Homebrew is now managed declaratively by Nix.", encode_local_state_json(cfg, false))
+        return
+    }
+
+    if op == "uninstall_homebrew" {
+        let _ = try { uninstall_homebrew(cfg, .WorkerJson)? } catch {
+            e => { emit_worker_err(op, req_id, e.message); return }
+        }
+        emit_worker_ok(op, req_id, "Homebrew has been removed.", encode_local_state_json(cfg, false))
         return
     }
 

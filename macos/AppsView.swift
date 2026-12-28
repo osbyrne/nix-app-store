@@ -66,59 +66,12 @@ struct AppsView: View {
             .padding(.bottom, 84)
         }
         .softScrollEdgeEffects()
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    viewModel.checkForUpdates()
-                } label: {
-                    let isChecking = viewModel.isActive(targetKey: "check-updates")
-                    if isChecking {
-                        Label("Checking…", systemImage: "arrow.triangle.2.circlepath")
-                    } else {
-                        Label("Check Updates", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
-                .help(lastCheckedTooltip)
-
-                if viewModel.hasAnyUpdate {
-                    Button {
-                        if viewModel.storeUpdate.action != nil && (viewModel.checkResult?.hasAnyUpdate != true) {
-                            viewModel.applyStoreUpdate()
-                        } else {
-                            viewModel.updateAll()
-                        }
-                    } label: {
-                        Label(
-                            viewModel.updatesCount > 0 ? "Update All (\(viewModel.updatesCount))" : "Update All",
-                            systemImage: "arrow.down.circle.fill"
-                        )
-                    }
-                    .tint(.accentColor)
-                    .disabled(viewModel.isActive(targetKey: "update-all") || viewModel.isQueued(targetKey: "update-all"))
-                }
-
-                Button {
-                    viewModel.refreshLocalState()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .help("Refresh installed apps")
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .focusUnifiedInput)) { _ in
             isInputFocused = true
         }
     }
 
     // MARK: - Unified Smart Input
-
-    private var lastCheckedTooltip: String {
-        if let checkedAt = viewModel.checkResult?.checkedAt, !checkedAt.isEmpty {
-            return "Last checked \(RelativeTimeFormatter.format(iso8601: checkedAt))"
-        }
-        return "Check for Nix and GitHub Release updates"
-    }
 
     private var unifiedInputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -129,7 +82,7 @@ struct AppsView: View {
                     .frame(width: 20)
 
                 TextField(
-                    "Search nixpkgs, paste a GitHub / Flake / nix-app-store:// URL, or drop a .dmg…",
+                    "Search nixpkgs, paste a brew command / GitHub / Flake URL, or drop a .dmg…",
                     text: $viewModel.unifiedInput
                 )
                 .textFieldStyle(.plain)
@@ -200,6 +153,7 @@ struct AppsView: View {
         case .flakeRef: return "link.circle.fill"
         case .deepLink: return "bolt.circle.fill"
         case .dmgFile: return "externaldrive.fill"
+        case .brewFormula: return "mug.fill"
         }
     }
 
@@ -208,6 +162,7 @@ struct AppsView: View {
         case .empty, .search: return .secondary
         case .githubRepo, .deepLink, .dmgFile: return .accentColor
         case .flakeRef: return .purple
+        case .brewFormula: return .orange
         }
     }
 
@@ -219,6 +174,7 @@ struct AppsView: View {
         case .flakeRef: return "Install Flake"
         case .deepLink: return "Open Link"
         case .dmgFile: return "Inspect .dmg"
+        case .brewFormula: return "Install via Nix"
         }
     }
 
@@ -236,6 +192,10 @@ struct AppsView: View {
             return "Detected nix-app-store:// deep link · Press Return to open."
         case .dmgFile(let url):
             return "Detected disk image \(url.lastPathComponent) · Press Return to inspect and install."
+        case .brewFormula(_, let names, let isCask):
+            let kind = isCask ? "cask" : "formula"
+            let joined = names.joined(separator: ", ")
+            return "Detected Homebrew \(kind) (\(joined)) · Press Return to install declaratively via Nix instead of Homebrew."
         }
     }
 
@@ -254,8 +214,8 @@ struct AppsView: View {
                     .foregroundColor(.secondary)
             }
             Spacer()
-            Button("Open Settings") {
-                viewModel.selectedTab = .settings
+            Button("Open Setup Checklist") {
+                viewModel.openSetupChecklist()
             }
             .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
         }
@@ -575,12 +535,16 @@ struct AppsView: View {
                 .frame(width: 44, height: 44)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text("Nix App Store")
                     .font(.system(size: 14.5, weight: .semibold))
-                Text(viewModel.storeUpdate.message)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.accentColor)
+                if let transition = selfStoreUpdateVersionTransition {
+                    VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
+                } else {
+                    Text(viewModel.storeUpdate.message)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.accentColor)
+                }
             }
 
             Spacer()
@@ -630,11 +594,9 @@ struct AppsView: View {
                 .frame(width: 36, height: 36)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(item.pname).font(.system(size: 14, weight: .semibold))
-                Text("\(item.currentVersion) → \(item.availableVersion)")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.accentColor)
+                VersionTransitionLabel(oldVersion: item.currentVersion, newVersion: item.availableVersion)
             }
 
             Spacer()
@@ -692,6 +654,16 @@ struct AppsView: View {
         }
     }
 
+    private var filteredHomebrewPackages: [HomebrewPackage] {
+        let query = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return viewModel.homebrew.packages }
+        return viewModel.homebrew.packages.filter {
+            $0.name.lowercased().contains(query)
+                || $0.displayName.lowercased().contains(query)
+                || $0.nixpkgsAttr.lowercased().contains(query)
+        }
+    }
+
     // MARK: - Managed Manifest Content
 
     @ViewBuilder
@@ -699,6 +671,7 @@ struct AppsView: View {
         let hasContent = !upToDateManifestEntries.isEmpty
             || !filteredExternalSources.isEmpty
             || !filteredMigratableApps.isEmpty
+            || viewModel.homebrew.installed
             || hasUpdatesSection
 
         if !hasContent {
@@ -760,11 +733,212 @@ struct AppsView: View {
                     }
                 }
 
+                if viewModel.homebrew.installed {
+                    homebrewSection
+                }
+
                 ForEach(filteredExternalSources, id: \.source.id) { source, result in
                     externalSourceSection(source: source, result: result)
                 }
             }
         }
+    }
+
+    // MARK: - Homebrew Migration Section
+
+    @ViewBuilder
+    private var homebrewSection: some View {
+        if viewModel.homebrew.packages.isEmpty {
+            HStack(spacing: 14) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.title2)
+                    .foregroundColor(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("All Homebrew packages have been moved to Nix")
+                        .font(.headline)
+                    Text("Homebrew at \(viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix) has no remaining formulae or casks installed.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                let isRemovingBrew = viewModel.isActive(targetKey: "uninstall-homebrew")
+                Button {
+                    viewModel.showUninstallHomebrewConfirmation = true
+                } label: {
+                    if isRemovingBrew {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text("Deleting…")
+                        }
+                    } else {
+                        Text("Delete Homebrew")
+                    }
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .destructive))
+                .disabled(isRemovingBrew || viewModel.isQueued(targetKey: "uninstall-homebrew"))
+            }
+            .padding(14)
+            .translucentSurface(cornerRadius: 14, tint: .green)
+        } else if !filteredHomebrewPackages.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("Homebrew (\(filteredHomebrewPackages.count))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        if viewModel.isScanningHomebrew {
+                            ProgressView().controlSize(.mini)
+                        }
+                        if viewModel.homebrew.managedByNix {
+                            Text("Managed by Nix")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.green.opacity(0.16)))
+                                .foregroundColor(.green)
+                        }
+                    }
+
+                    Spacer()
+
+                    let migratableRemaining = filteredHomebrewPackages.filter {
+                        $0.canMoveToNix && !viewModel.isActive(targetKey: $0.id) && !viewModel.isQueued(targetKey: $0.id)
+                    }
+                    if migratableRemaining.count > 1 {
+                        Button("Move All to Nix (\(migratableRemaining.count))") {
+                            for pkg in migratableRemaining {
+                                viewModel.migrateHomebrewPackageToNix(pkg)
+                            }
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                    }
+
+                    if !viewModel.homebrew.managedByNix {
+                        let isAdopting = viewModel.isActive(targetKey: "adopt-homebrew")
+                        Button {
+                            viewModel.showAdoptHomebrewConfirmation = true
+                        } label: {
+                            if isAdopting {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Moving…")
+                                }
+                            } else {
+                                Text("Move Homebrew to Nix")
+                            }
+                        }
+                        .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+                        .disabled(isAdopting || viewModel.isQueued(targetKey: "adopt-homebrew"))
+                        .help("Adopt Homebrew taps, formulae, and casks declaratively in flake.nix via nix-darwin")
+                    }
+                }
+                Divider()
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(filteredHomebrewPackages.enumerated()), id: \.element.id) { idx, pkg in
+                        homebrewPackageRow(pkg)
+                        if idx < filteredHomebrewPackages.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func homebrewPackageRow(_ pkg: HomebrewPackage) -> some View {
+        let isMoving = viewModel.isActive(targetKey: pkg.id)
+        let isQueued = viewModel.isQueued(targetKey: pkg.id)
+
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.orange.opacity(0.12))
+                Image(systemName: pkg.isCask ? "shippingbox.fill" : "terminal")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.orange)
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(pkg.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                    if !pkg.version.isEmpty {
+                        Text(pkg.version)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    if pkg.isCask {
+                        Text("cask")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                            .foregroundColor(.secondary)
+                    }
+                    if !pkg.nixpkgsAttr.isEmpty {
+                        Text("→ nixpkgs#\(pkg.nixpkgsAttr)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.accentColor.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                }
+                if !pkg.summary.isEmpty {
+                    Text(pkg.summary)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if isMoving {
+                Button {} label: {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(pkg.alreadyInNix ? "Removing…" : "Moving…")
+                    }
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                .disabled(true)
+            } else if isQueued {
+                Button {
+                    viewModel.cancelQueuedOperation(targetKey: pkg.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("Queued")
+                    }
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .queued, compact: true))
+                .help("Click to cancel from queue")
+            } else if pkg.alreadyInNix {
+                Button("Remove from Brew") {
+                    viewModel.removeDuplicateHomebrewPackage(pkg)
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+                .help("Already installed in Nix; uninstall the Homebrew copy")
+            } else if pkg.canMoveToNix {
+                Button("Move to Nix") {
+                    viewModel.migrateHomebrewPackageToNix(pkg)
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                .help("Install nixpkgs#\(pkg.nixpkgsAttr) and uninstall \(pkg.name) from Homebrew")
+            } else {
+                Text("Brew only")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.primary.opacity(0.05)))
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     // MARK: - Cards & Rows
@@ -879,6 +1053,7 @@ struct AppsView: View {
             || (entry.kind == .flake && entry.inputName?.isEmpty == false && viewModel.isQueued(targetKey: entry.inputName!))
         let hasUpdate = entryHasUpdate(entry)
         let version = installedVersion(for: entry, matched: matched, bundle: bundle)
+        let updateTransition = updateVersionTransition(for: entry, matched: matched, bundle: bundle, isSelf: isSelf)
         let repoURL = githubURL(for: entry)
 
         return HStack(alignment: .center, spacing: 14) {
@@ -916,11 +1091,13 @@ struct AppsView: View {
                 }
 
                 if isSelf {
-                    if let matched, matched.hasUpdate, !matched.currentVersion.isEmpty {
-                        Text("This app · v\(matched.currentVersion) → v\(matched.availableVersion)")
-                            .font(.caption)
-                            .foregroundColor(.accentColor)
-                            .lineLimit(1)
+                    if let transition = updateTransition {
+                        HStack(spacing: 4) {
+                            Text("This app ·")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
+                        }
                     } else if let version {
                         Text("This app · v\(version)")
                             .font(.caption)
@@ -932,11 +1109,8 @@ struct AppsView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
-                } else if let matched, matched.hasUpdate, !matched.currentVersion.isEmpty {
-                    Text("v\(matched.currentVersion) → v\(matched.availableVersion)")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.accentColor)
-                        .lineLimit(1)
+                } else if let transition = updateTransition {
+                    VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
                 } else if let desc = entry.description, !desc.isEmpty {
                     Text(desc)
                         .font(.caption)
@@ -1149,10 +1323,7 @@ struct AppsView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
                 if pkg.hasUpdate {
-                    Text("\(pkg.currentVersion) → \(pkg.availableVersion)")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.accentColor)
-                        .lineLimit(1)
+                    VersionTransitionLabel(oldVersion: pkg.currentVersion, newVersion: pkg.availableVersion)
                 } else if !pkg.currentVersion.isEmpty {
                     Text(pkg.currentVersion)
                         .font(.system(.caption, design: .monospaced))
@@ -1300,13 +1471,11 @@ struct AppsView: View {
                 .frame(width: 34, height: 34)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(item.pname)
                     .font(.system(size: 13.5, weight: .semibold))
                 if item.hasUpdate {
-                    Text("\(item.currentVersion) → \(item.availableVersion)")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.accentColor)
+                    VersionTransitionLabel(oldVersion: item.currentVersion, newVersion: item.availableVersion)
                 } else {
                     Text(item.currentVersion.isEmpty ? "installed" : "v\(item.currentVersion)")
                         .font(.system(.caption, design: .monospaced))
@@ -1317,14 +1486,30 @@ struct AppsView: View {
             Spacer()
 
             HStack(spacing: 6) {
-                if item.hasUpdate, let entry = matchedEntry {
-                    queueAwareUpdateButton(
-                        label: "Update",
-                        targetKey: entry.id,
-                        isUpdating: viewModel.isActive(targetKey: entry.id),
-                        isQueued: viewModel.isQueued(targetKey: entry.id)
-                    ) {
-                        triggerEntryUpdate(entry, isSelf: isSelf)
+                if item.hasUpdate {
+                    if let entry = matchedEntry {
+                        queueAwareUpdateButton(
+                            label: "Update",
+                            targetKey: entry.id,
+                            isUpdating: viewModel.isActive(targetKey: entry.id),
+                            isQueued: viewModel.isQueued(targetKey: entry.id)
+                        ) {
+                            triggerEntryUpdate(entry, isSelf: isSelf)
+                        }
+                    } else {
+                        let targetKey = item.flakeInputName ?? item.id
+                        queueAwareUpdateButton(
+                            label: (item.flakeInputName != nil && item.flakeInputName != "nixpkgs") ? "Update" : "Update nixpkgs",
+                            targetKey: targetKey,
+                            isUpdating: viewModel.isActive(targetKey: targetKey),
+                            isQueued: viewModel.isQueued(targetKey: targetKey)
+                        ) {
+                            if let inputName = item.flakeInputName, !inputName.isEmpty, inputName != "nixpkgs" {
+                                viewModel.updateSingleInput(inputName, displayName: item.pname, targetID: targetKey)
+                            } else {
+                                viewModel.updateSingleInput("nixpkgs", displayName: "nixpkgs apps", targetID: targetKey)
+                            }
+                        }
                     }
                 } else if !isSelf, let bpath = resolvedBundlePath {
                     Button("Open") {
@@ -1449,6 +1634,51 @@ struct AppsView: View {
                 .foregroundColor(.secondary)
             Divider()
         }
+    }
+
+    private var selfStoreUpdateVersionTransition: (old: String, new: String)? {
+        if case .restart(let available) = viewModel.storeUpdate.action, !available.isEmpty {
+            let old = !viewModel.storeUpdate.current.isEmpty ? viewModel.storeUpdate.current : viewModel.appVersion
+            return (old, available)
+        }
+        if let selfMatch = viewModel.checkResult?.items.first(where: {
+            $0.pname.lowercased() == "nix-app-store" && $0.hasUpdate && !$0.availableVersion.isEmpty
+        }) {
+            let old = !selfMatch.currentVersion.isEmpty ? selfMatch.currentVersion : viewModel.storeUpdate.current
+            return (old, selfMatch.availableVersion)
+        }
+        return nil
+    }
+
+    private func updateVersionTransition(
+        for entry: StoreAppEntry,
+        matched: AppUpdateItem?,
+        bundle: String?,
+        isSelf: Bool
+    ) -> (old: String, new: String)? {
+        if let matched, matched.hasUpdate, !matched.availableVersion.isEmpty {
+            let old = !matched.currentVersion.isEmpty
+                ? matched.currentVersion
+                : (installedVersion(for: entry, matched: matched, bundle: bundle) ?? "")
+            return (old, matched.availableVersion)
+        }
+        if isSelf {
+            if case .restart(let available) = viewModel.storeUpdate.action, !available.isEmpty {
+                let old = !viewModel.storeUpdate.current.isEmpty
+                    ? viewModel.storeUpdate.current
+                    : (installedVersion(for: entry, matched: matched, bundle: bundle) ?? viewModel.appVersion)
+                return (old, available)
+            }
+            if let selfMatch = viewModel.checkResult?.items.first(where: {
+                $0.pname.lowercased() == "nix-app-store" && $0.hasUpdate && !$0.availableVersion.isEmpty
+            }) {
+                let old = !selfMatch.currentVersion.isEmpty
+                    ? selfMatch.currentVersion
+                    : (installedVersion(for: entry, matched: selfMatch, bundle: bundle) ?? viewModel.appVersion)
+                return (old, selfMatch.availableVersion)
+            }
+        }
+        return nil
     }
 
     private func entryHasUpdate(_ entry: StoreAppEntry) -> Bool {

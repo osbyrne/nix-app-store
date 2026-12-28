@@ -94,9 +94,39 @@ pub fn entry_effective_package_key(e: StoreAppEntry) -> str {
 }
 
 @derive(Eq)
+pub struct StoreHomebrewConfig {
+    pub enabled: bool = false
+    pub taps: Vec<str> = []
+    pub brews: Vec<str> = []
+    pub casks: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct HomebrewPackage {
+    pub name: str
+    pub is_cask: bool = false
+    pub version: str = ""
+    pub nixpkgs_attr: str = ""
+    pub display_name: str = ""
+    pub summary: str = ""
+    pub already_in_nix: bool = false
+}
+
+@derive(Eq)
+pub struct HomebrewStatus {
+    pub installed: bool = false
+    pub brew_bin: str = ""
+    pub prefix: str = ""
+    pub managed_by_nix: bool = false
+    pub taps: Vec<str> = []
+    pub packages: Vec<HomebrewPackage> = []
+}
+
+@derive(Eq)
 pub struct StoreManifest {
     pub version: u64 = 1u64
     pub apps: Vec<StoreAppEntry> = []
+    pub homebrew: StoreHomebrewConfig = StoreHomebrewConfig {}
 }
 
 @derive(Copy, Eq)
@@ -520,6 +550,30 @@ pub fn push_opt_str_field(mut fields: Vec<str>, key: str, val: str) {
 // Wire-compatible JSON codecs (camelCase)
 // =========================================================================
 
+fn encode_str_vec_json(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for s in items {
+        parts.push(std.json.encode(s))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn decode_str_vec_json(val: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if val is .List { items } {
+        for i in 0..items.len() {
+            match items.get(i) {
+                .Str { value } => {
+                    let t = value.trim()
+                    if !t.is_empty() { out.push(t) }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 pub fn encode_manifest_json_compact(m: StoreManifest) -> str {
     let app_strs: Vec<str> = []
     for e in m.apps {
@@ -541,7 +595,16 @@ pub fn encode_manifest_json_compact(m: StoreManifest) -> str {
         push_opt_str_field(mut f, "releaseVersion", e.release_version)
         app_strs.push("{${std.text.join(f, ",")}}")
     }
-    "{\"apps\":[${std.text.join(app_strs, ",")}],\"version\":${m.version}}"
+    let fields: Vec<str> = [
+        "\"apps\":[${std.text.join(app_strs, ",")}]",
+    ]
+    if m.homebrew.enabled || !m.homebrew.taps.is_empty() || !m.homebrew.brews.is_empty() || !m.homebrew.casks.is_empty() {
+        let hb_enabled = if m.homebrew.enabled { "true" } else { "false" }
+        let hb = "{\"brews\":${encode_str_vec_json(m.homebrew.brews)},\"casks\":${encode_str_vec_json(m.homebrew.casks)},\"enabled\":$hb_enabled,\"taps\":${encode_str_vec_json(m.homebrew.taps)}}"
+        fields.push("\"homebrew\":$hb")
+    }
+    fields.push("\"version\":${m.version}")
+    "{${std.text.join(fields, ",")}}"
 }
 
 pub fn encode_manifest_json(m: StoreManifest) -> str {
@@ -581,7 +644,37 @@ pub fn decode_manifest_json(text: str) -> StoreManifest fails { std.json.Bad } {
             }
         }
     }
-    StoreManifest { version, apps }
+    let hb_obj = jget(root, "homebrew")
+    let homebrew = if hb_obj is .Object { .. } {
+        StoreHomebrewConfig {
+            enabled: jbool(hb_obj, "enabled", false)
+            taps: decode_str_vec_json(jget(hb_obj, "taps"))
+            brews: decode_str_vec_json(jget(hb_obj, "brews"))
+            casks: decode_str_vec_json(jget(hb_obj, "casks"))
+        }
+    } else {
+        StoreHomebrewConfig {}
+    }
+    StoreManifest { version, apps, homebrew }
+}
+
+pub fn encode_homebrew_status_json_compact(hb: HomebrewStatus) -> str {
+    let pkg_strs: Vec<str> = []
+    for p in hb.packages {
+        let f: Vec<str> = [
+            jstr_field("name", p.name),
+            "\"isCask\":${if p.is_cask { "true" } else { "false" }}",
+            jstr_field("version", p.version),
+            jstr_field("nixpkgsAttr", p.nixpkgs_attr),
+            jstr_field("displayName", p.display_name),
+            jstr_field("summary", p.summary),
+            "\"alreadyInNix\":${if p.already_in_nix { "true" } else { "false" }}",
+        ]
+        pkg_strs.push("{${std.text.join(f, ",")}}")
+    }
+    let inst = if hb.installed { "true" } else { "false" }
+    let managed = if hb.managed_by_nix { "true" } else { "false" }
+    "{\"brewBin\":${std.json.encode(hb.brew_bin)},\"installed\":$inst,\"managedByNix\":$managed,\"packages\":[${std.text.join(pkg_strs, ",")}],\"prefix\":${std.json.encode(hb.prefix)},\"taps\":${encode_str_vec_json(hb.taps)}}"
 }
 
 pub fn encode_external_catalog_json_compact(cat: ExternalSourceCatalog) -> str {

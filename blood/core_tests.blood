@@ -696,3 +696,55 @@ test "directDmg manifest round-trip, flake generation, and batch manifest add" {
         assert saved.apps.len() == 2
     }
 }
+
+test "homebrew formula parsing, nixpkgs mapping, and declarative homebrew flake generation" {
+    let p1 = parse_brew_install_input("brew install ripgrep jq")
+    assert p1 is .Some((names1, cask1)) && !cask1 && names1.len() == 2 && names1[0] == "ripgrep" && names1[1] == "jq"
+
+    let p2 = parse_brew_install_input("brew install --cask visual-studio-code")
+    assert p2 is .Some((names2, cask2)) && cask2 && names2.len() == 1 && names2[0] == "visual-studio-code"
+
+    let p3 = parse_brew_install_input("https://formulae.brew.sh/cask/raycast")
+    assert p3 is .Some((names3, cask3)) && cask3 && names3.len() == 1 && names3[0] == "raycast"
+
+    let p4 = parse_brew_install_input("https://formulae.brew.sh/formula/oven-sh/tap/bun")
+    assert p4 is .Some((names4, cask4)) && !cask4 && names4.len() == 1 && names4[0] == "bun"
+
+    assert parse_brew_install_input("raycast") is .None
+
+    let c_vsc = brew_to_nixpkgs_candidates("visual-studio-code", true)
+    assert !c_vsc.is_empty() && c_vsc[0] == "vscode"
+
+    let c_py = brew_to_nixpkgs_candidates("python@3.13", false)
+    assert c_py.contains("python3") && c_py.contains("python313")
+
+    let c_tap = brew_to_nixpkgs_candidates("oven-sh/tap/bun", false)
+    assert c_tap.contains("bun")
+
+    let manifest = StoreManifest {
+        apps: [
+            StoreAppEntry { id: "nixpkgs:ripgrep", name: "Ripgrep", kind: .Nixpkgs, attr: "ripgrep" },
+        ]
+        homebrew: StoreHomebrewConfig {
+            enabled: true
+            taps: ["oven-sh/tap"]
+            brews: ["custom-cli"]
+            casks: ["custom-app"]
+        }
+    }
+    let encoded = encode_manifest_json(manifest)
+    let decoded = decode_manifest_json(encoded)?
+    assert decoded.homebrew.enabled
+    assert decoded.homebrew.taps.len() == 1 && decoded.homebrew.taps[0] == "oven-sh/tap"
+    assert decoded.homebrew.brews.len() == 1 && decoded.homebrew.brews[0] == "custom-cli"
+    assert decoded.homebrew.casks.len() == 1 && decoded.homebrew.casks[0] == "custom-app"
+
+    let flake = generate_flake_nix(manifest, StoreFlakeParameters {
+        host_name: "mac"
+        username: "alice"
+        architecture: "aarch64-darwin"
+    })
+    assert flake.contains("homebrew = lib.mkIf (manifestHomebrew.enabled or false)")
+    assert flake.contains("manifestHomebrew.brews")
+    assert flake.contains("manifestHomebrew.casks")
+}

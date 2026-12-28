@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class StoreViewModel: ObservableObject {
-    @Published var selectedTab: StoreSidebarTab = .apps
+    @Published var isShowingSettings: Bool = false
     @Published var config = AppConfig()
     @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var defaultHostName: String = "mac"
@@ -16,6 +16,8 @@ final class StoreViewModel: ObservableObject {
     @Published var installedBundles: [String: String] = [:]
     @Published var duplicates: [DuplicateAppInfo] = []
     @Published var migratableStandaloneApps: [StandaloneAppCandidate] = []
+    @Published var homebrew = HomebrewStatus()
+    @Published var isScanningHomebrew: Bool = false
     @Published var curatedApps: [CatalogApp] = []
     @Published var selfBundlePath: String = ""
     @Published var isNixManagedSelf: Bool = false
@@ -52,9 +54,14 @@ final class StoreViewModel: ObservableObject {
     @Published var pendingExternalSourceRemoval: ExternalPackageSource?
     @Published var showExternalSourceSheet: Bool = false
     @Published var showMoveToNixConfirmation: Bool = false
+    @Published var showAdoptHomebrewConfirmation: Bool = false
+    @Published var showUninstallHomebrewConfirmation: Bool = false
     @Published var deepLinkError: String?
     @Published var showDeveloperLogs: Bool = false
     @Published var scrollToLogsTrigger: Int = 0
+    @Published var scrollToChecklistTrigger: Int = 0
+    @Published var pendingScrollToChecklist: Bool = false
+    @Published var hasLoadedInitialState: Bool = false
 
     let core = CoreClient()
     let queryCore = CoreClient()
@@ -86,10 +93,66 @@ final class StoreViewModel: ObservableObject {
         queryCore.shutdown()
     }
 
+    func openSettings() {
+        pendingScrollToChecklist = false
+        isShowingSettings = true
+    }
+
+    func openSetupChecklist() {
+        pendingScrollToChecklist = true
+        isShowingSettings = true
+        scrollToChecklistTrigger += 1
+    }
+
+    func closeSettings() {
+        pendingScrollToChecklist = false
+        isShowingSettings = false
+    }
+
+    func toggleSettings() {
+        pendingScrollToChecklist = false
+        isShowingSettings.toggle()
+    }
+
     func openLogs() {
+        pendingScrollToChecklist = false
         showDeveloperLogs = true
-        selectedTab = .settings
+        isShowingSettings = true
         scrollToLogsTrigger += 1
+    }
+
+    var setupChecklistIncompleteCount: Int {
+        var count = 0
+        if !envStatus.nixInstalled { count += 1 }
+        if !envStatus.darwinRebuildInstalled { count += 1 }
+        if !envStatus.flakeExists { count += 1 }
+        if !isDefaultDmgHandler { count += 1 }
+        if homebrew.installed && !homebrew.managedByNix { count += 1 }
+        if !envStatus.launchAgentInstalled { count += 1 }
+        if !isNixManagedSelf { count += 1 }
+        return count
+    }
+
+    var isSetupChecklistComplete: Bool {
+        setupChecklistIncompleteCount == 0
+    }
+
+    var showSetupWarningButton: Bool {
+        hasLoadedInitialState && !isSetupChecklistComplete
+    }
+
+    var setupChecklistTooltip: String {
+        let remaining = setupChecklistIncompleteCount
+        return remaining == 1
+            ? "Setup Checklist (1 item remaining)"
+            : "Setup Checklist (\(remaining) items remaining)"
+    }
+
+    var lastCheckedTooltip: String {
+        if let checkedAt = checkResult?.checkedAt, !checkedAt.isEmpty {
+            return "Last checked \(RelativeTimeFormatter.format(iso8601: checkedAt))"
+        }
+        return "Check for Nix and GitHub Release updates"
     }
 
     var isBusy: Bool { phase.isBusy || !activeOperations.isEmpty }
@@ -217,6 +280,9 @@ final class StoreViewModel: ObservableObject {
         installedBundles = state.installedBundles
         duplicates = state.duplicates ?? []
         migratableStandaloneApps = state.migratableStandaloneApps ?? []
+        if let hb = state.homebrew {
+            homebrew = hb
+        }
         selfBundlePath = state.selfBundlePath
         isNixManagedSelf = state.isNixManagedSelf
         dotfilesSnippet = state.dotfilesSnippet
@@ -226,9 +292,10 @@ final class StoreViewModel: ObservableObject {
         if let cached = state.checkResult {
             checkResult = cached
         }
+        hasLoadedInitialState = true
         updateDockBadge()
         if initial && (!envStatus.nixInstalled || !envStatus.darwinRebuildInstalled) {
-            selectedTab = .settings
+            openSetupChecklist()
         }
     }
 
@@ -247,6 +314,9 @@ final class StoreViewModel: ObservableObject {
             let (state, _) = try await core.callDecoded(CoreStatePayload.self, op: "get_state")
             applyStatePayload(state, initial: true)
             checkStoreUpdate()
+            if homebrew.installed && !homebrew.packages.isEmpty {
+                scanHomebrewWithNixpkgs()
+            }
             maybeShowFirstLaunchDmgPrompt()
         } catch {
             setFailedPhase(error.localizedDescription)
@@ -270,8 +340,29 @@ final class StoreViewModel: ObservableObject {
                 params: ["config": configDict()]
             )
             applyStatePayload(state, initial: false)
+            if homebrew.installed && !homebrew.packages.isEmpty {
+                scanHomebrewWithNixpkgs()
+            }
         } catch {
             appendLog("Refresh failed: \(error.localizedDescription)")
+        }
+    }
+
+    func scanHomebrewWithNixpkgs() {
+        guard !isScanningHomebrew else { return }
+        isScanningHomebrew = true
+        Task {
+            defer { isScanningHomebrew = false }
+            do {
+                let (hb, _) = try await queryCore.callDecoded(
+                    HomebrewStatus.self,
+                    op: "scan_homebrew",
+                    params: ["config": configDict()]
+                )
+                homebrew = hb
+            } catch {
+                appendLog("Homebrew nixpkgs scan failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -356,7 +447,7 @@ final class StoreViewModel: ObservableObject {
     func handleIncomingDmgFile(_ url: URL) {
         let standardized = url.standardizedFileURL
         guard standardized.pathExtension.lowercased() == "dmg" else { return }
-        selectedTab = .apps
+        isShowingSettings = false
         isInspectingDmg = true
         dmgError = nil
         appendLog("Inspecting disk image \(standardized.lastPathComponent)...")
@@ -498,6 +589,10 @@ final class StoreViewModel: ObservableObject {
             return .deepLink(trimmed)
         }
 
+        if let (brewNames, isCask) = parseBrewCommandOrURL(trimmed) {
+            return .brewFormula(trimmed, brewNames, isCask)
+        }
+
         if lower.hasPrefix("github:")
             || lower.hasPrefix("gitlab:")
             || lower.hasPrefix("sourcehut:")
@@ -532,6 +627,66 @@ final class StoreViewModel: ObservableObject {
         return .search(trimmed)
     }
 
+    static func parseBrewCommandOrURL(_ raw: String) -> ([String], Bool)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        if lower.hasPrefix("https://formulae.brew.sh/formula/") || lower.hasPrefix("http://formulae.brew.sh/formula/") {
+            if let range = lower.range(of: "/formula/") {
+                let rest = String(trimmed[range.upperBound...])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    .components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? ""
+                let leaf = rest.split(separator: "/").last.map(String.init) ?? rest
+                if !leaf.isEmpty { return ([leaf], false) }
+            }
+            return nil
+        }
+
+        if lower.hasPrefix("https://formulae.brew.sh/cask/") || lower.hasPrefix("http://formulae.brew.sh/cask/") {
+            if let range = lower.range(of: "/cask/") {
+                let rest = String(trimmed[range.upperBound...])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    .components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? ""
+                let leaf = rest.split(separator: "/").last.map(String.init) ?? rest
+                if !leaf.isEmpty { return ([leaf], true) }
+            }
+            return nil
+        }
+
+        let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count >= 3, words[0].lowercased() == "brew" else { return nil }
+        let sub = words[1].lowercased()
+        var isCask = false
+        var startIdx = 2
+        if sub == "cask", words.count >= 4, ["install", "reinstall"].contains(words[2].lowercased()) {
+            isCask = true
+            startIdx = 3
+        } else if sub != "install" && sub != "reinstall" {
+            return nil
+        }
+
+        var names: [String] = []
+        let trimSet = CharacterSet(charactersIn: "\"',;")
+        for i in startIdx..<words.count {
+            let w = words[i]
+            let lw = w.lowercased()
+            if lw == "--cask" || lw == "--casks" || lw == "-c" {
+                isCask = true
+                continue
+            }
+            if lw == "--formula" || lw == "--formulae" {
+                isCask = false
+                continue
+            }
+            if w.hasPrefix("-") { continue }
+            let clean = w.trimmingCharacters(in: trimSet)
+            if !clean.isEmpty {
+                names.append(clean)
+            }
+        }
+        return names.isEmpty ? nil : (names, isCask)
+    }
+
     func handleUnifiedInputChange() {
         inputActionError = nil
         debouncedSearchTask?.cancel()
@@ -553,7 +708,7 @@ final class StoreViewModel: ObservableObject {
                 guard !Task.isCancelled, let self else { return }
                 self.searchNixpkgsNow(queryOverride: trimmed)
             }
-        case .dmgFile, .deepLink, .githubRepo, .flakeRef:
+        case .dmgFile, .deepLink, .githubRepo, .flakeRef, .brewFormula:
             liveSearchResults = []
             searchError = nil
             isSearchingNixpkgs = false
@@ -577,6 +732,40 @@ final class StoreViewModel: ObservableObject {
                     let parsed = try await parseCustomInstallInput(raw, customName: "")
                     unifiedInput = ""
                     applyParsedLink(parsed)
+                } catch {
+                    inputActionError = error.localizedDescription
+                }
+            }
+        case .brewFormula(let raw, let names, _):
+            isParsingInput = true
+            Task {
+                defer { isParsingInput = false }
+                do {
+                    let (res, _) = try await queryCore.callDecoded(
+                        BrewResolvePayload.self,
+                        op: "resolve_brew_formulas",
+                        params: ["config": configDict(), "input": raw]
+                    )
+                    if res.resolved.count == 1 && res.unresolved.isEmpty {
+                        unifiedInput = ""
+                        pendingInstallRequest = res.resolved[0]
+                    } else if !res.resolved.isEmpty {
+                        unifiedInput = ""
+                        for req in res.resolved {
+                            confirmInstall(req)
+                        }
+                        if !res.unresolved.isEmpty {
+                            let missing = res.unresolved.joined(separator: ", ")
+                            inputActionError = "Queued \(res.resolved.count) package(s) via Nix; no exact nixpkgs match for: \(missing)."
+                        }
+                    } else {
+                        let fallbackQuery = names.first?.split(separator: "/").last.map(String.init) ?? names.first ?? ""
+                        unifiedInput = fallbackQuery
+                        if !fallbackQuery.isEmpty {
+                            searchNixpkgsNow(queryOverride: fallbackQuery)
+                        }
+                        inputActionError = "No exact nixpkgs match for \"\(fallbackQuery)\"; showing nixpkgs search results."
+                    }
                 } catch {
                     inputActionError = error.localizedDescription
                 }
@@ -621,14 +810,14 @@ final class StoreViewModel: ObservableObject {
         case "install":
             pendingInstallRequest = parsed.request
         case "updates":
-            selectedTab = .apps
+            isShowingSettings = false
             checkForUpdates()
         case "installed":
-            selectedTab = .apps
+            isShowingSettings = false
         case "setup":
-            selectedTab = .settings
+            openSetupChecklist()
         case "search":
-            selectedTab = .apps
+            isShowingSettings = false
             unifiedInput = parsed.query ?? ""
             if !unifiedInput.isEmpty {
                 searchNixpkgsNow(queryOverride: unifiedInput)
@@ -733,6 +922,21 @@ final class StoreViewModel: ObservableObject {
                     self.queuedOperations = remaining
                     self.activeOperations = batchOps
                     await self.executeMigrateBatch(batchCandidates)
+                } else if case .migrateHomebrew(let firstPkg) = next.kind {
+                    var batchOps: [QueuedOperation] = [next]
+                    var batchPkgs: [HomebrewPackage] = [firstPkg]
+                    var remaining: [QueuedOperation] = []
+                    for pending in self.queuedOperations {
+                        if case .migrateHomebrew(let pkg) = pending.kind {
+                            batchOps.append(pending)
+                            batchPkgs.append(pkg)
+                        } else {
+                            remaining.append(pending)
+                        }
+                    }
+                    self.queuedOperations = remaining
+                    self.activeOperations = batchOps
+                    await self.executeMigrateHomebrewBatch(batchPkgs)
                 } else {
                     self.activeOperations = [next]
                     await self.executeSingleOperation(next)
@@ -779,10 +983,109 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
+    private func executeMigrateHomebrewBatch(_ pkgs: [HomebrewPackage]) async {
+        guard !pkgs.isEmpty else { return }
+        let label = pkgs.count == 1 ? pkgs[0].name : "\(pkgs.count) Homebrew packages"
+        phase = .installing(label)
+        appendLog("Moving \(label) from Homebrew into Nix App Store...")
+
+        let itemsPayload: [[String: Any]] = pkgs.map { p in
+            [
+                "brewName": p.name,
+                "isCask": p.isCask,
+                "nixpkgsAttr": p.nixpkgsAttr,
+                "displayName": p.displayName,
+                "description": p.summary
+            ]
+        }
+
+        do {
+            let (state, msg) = try await core.callDecoded(
+                CoreStatePayload.self,
+                op: "batch_migrate_homebrew_to_nix",
+                params: ["config": configDict(), "items": itemsPayload]
+            )
+            applyStatePayload(state, initial: false)
+            if homebrew.installed && !homebrew.packages.isEmpty {
+                scanHomebrewWithNixpkgs()
+            }
+            phase = .succeeded(msg)
+            await NotificationManager.shared.notifyOperationFinished(
+                title: pkgs.count == 1 ? "Moved \(pkgs[0].name) to Nix" : "Moved \(pkgs.count) Homebrew packages to Nix",
+                message: "Installed via Nix and uninstalled from Homebrew."
+            )
+        } catch {
+            phase = .failed(error.localizedDescription)
+            appendLog("Homebrew migration failed: \(error.localizedDescription)")
+            await refreshLocalStateAsync()
+        }
+    }
+
     private func executeSingleOperation(_ op: QueuedOperation) async {
         switch op.kind {
         case .migrateStandalone(let cand):
             await executeMigrateBatch([cand])
+
+        case .migrateHomebrew(let pkg):
+            await executeMigrateHomebrewBatch([pkg])
+
+        case .removeHomebrewPackage(let pkg):
+            phase = .removing(pkg.name)
+            appendLog("Removing \(pkg.name) from Homebrew...")
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "uninstall_homebrew_package",
+                    params: ["config": configDict(), "brewName": pkg.name, "isCask": pkg.isCask]
+                )
+                applyStatePayload(state, initial: false)
+                if homebrew.installed && !homebrew.packages.isEmpty {
+                    scanHomebrewWithNixpkgs()
+                }
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Remove from Homebrew failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+
+        case .adoptHomebrewInNix:
+            phase = .updating("Homebrew")
+            appendLog("Adopting Homebrew declaratively into Nix flake...")
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "adopt_homebrew_in_nix",
+                    params: ["config": configDict()]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Move Homebrew to Nix failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
+
+        case .uninstallHomebrew:
+            phase = .removing("Homebrew")
+            appendLog("Uninstalling Homebrew...")
+            do {
+                let (state, msg) = try await core.callDecoded(
+                    CoreStatePayload.self,
+                    op: "uninstall_homebrew",
+                    params: ["config": configDict()]
+                )
+                applyStatePayload(state, initial: false)
+                phase = .succeeded(msg)
+                await NotificationManager.shared.notifyOperationFinished(
+                    title: "Homebrew Removed",
+                    message: "Homebrew has been uninstalled from your Mac."
+                )
+            } catch {
+                phase = .failed(error.localizedDescription)
+                appendLog("Uninstall Homebrew failed: \(error.localizedDescription)")
+                await refreshLocalStateAsync()
+            }
 
         case .install(let request):
             phase = .installing(request.displayName)
@@ -1163,6 +1466,49 @@ final class StoreViewModel: ObservableObject {
         for cand in migratableStandaloneApps {
             migrateStandaloneToNix(cand)
         }
+    }
+
+    func migrateHomebrewPackageToNix(_ pkg: HomebrewPackage) {
+        guard pkg.canMoveToNix else { return }
+        enqueue(QueuedOperation(
+            targetKey: pkg.id,
+            title: "Moving \(pkg.name) to Nix",
+            shortLabel: pkg.name,
+            kind: .migrateHomebrew(pkg)
+        ))
+    }
+
+    func migrateAllHomebrewToNix() {
+        for pkg in homebrew.migratablePackages {
+            migrateHomebrewPackageToNix(pkg)
+        }
+    }
+
+    func removeDuplicateHomebrewPackage(_ pkg: HomebrewPackage) {
+        enqueue(QueuedOperation(
+            targetKey: pkg.id,
+            title: "Removing \(pkg.name) from Homebrew",
+            shortLabel: pkg.name,
+            kind: .removeHomebrewPackage(pkg)
+        ))
+    }
+
+    func adoptHomebrewInNix() {
+        enqueue(QueuedOperation(
+            targetKey: "adopt-homebrew",
+            title: "Moving Homebrew to Nix",
+            shortLabel: "Homebrew",
+            kind: .adoptHomebrewInNix
+        ))
+    }
+
+    func uninstallHomebrew() {
+        enqueue(QueuedOperation(
+            targetKey: "uninstall-homebrew",
+            title: "Deleting Homebrew",
+            shortLabel: "Homebrew",
+            kind: .uninstallHomebrew
+        ))
     }
 
     func checkStoreUpdate() {

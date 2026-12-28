@@ -6,26 +6,110 @@ struct ContentView: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        NavigationSplitView {
-            sidebarView
-        } detail: {
-            detailView
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .overlay(alignment: .bottom) {
-                    FloatingActivityPill(viewModel: viewModel)
-                }
-                .overlay {
-                    if isDropTargeted {
-                        dmgDropOverlay
-                            .transition(.opacity)
+        detailView
+            .frame(minWidth: 720, minHeight: 560)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .toolbar {
+                if viewModel.isShowingSettings {
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            viewModel.closeSettings()
+                        } label: {
+                            Label("Apps", systemImage: "chevron.left")
+                        }
+                        .help("Back to Apps")
+                    }
+
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button {
+                            viewModel.refreshLocalState()
+                        } label: {
+                            Label("Re-check", systemImage: "arrow.clockwise")
+                        }
+                        .help("Re-check environment and .dmg handler status")
+                    }
+                } else {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button {
+                            viewModel.checkForUpdates()
+                        } label: {
+                            let isChecking = viewModel.isActive(targetKey: "check-updates")
+                            if isChecking {
+                                Label("Checking…", systemImage: "arrow.triangle.2.circlepath")
+                            } else {
+                                Label("Check Updates", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                        }
+                        .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+                        .help(viewModel.lastCheckedTooltip)
+
+                        if viewModel.hasAnyUpdate {
+                            Button {
+                                if viewModel.storeUpdate.action != nil && (viewModel.checkResult?.hasAnyUpdate != true) {
+                                    viewModel.applyStoreUpdate()
+                                } else {
+                                    viewModel.updateAll()
+                                }
+                            } label: {
+                                Label(
+                                    viewModel.updatesCount > 0 ? "Update All (\(viewModel.updatesCount))" : "Update All",
+                                    systemImage: "arrow.down.circle.fill"
+                                )
+                            }
+                            .tint(.accentColor)
+                            .disabled(viewModel.isActive(targetKey: "update-all") || viewModel.isQueued(targetKey: "update-all"))
+                        }
+
+                        Button {
+                            viewModel.refreshLocalState()
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                        .help("Refresh installed apps")
                     }
                 }
-                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                    handleFileDrop(providers: providers)
+
+                if viewModel.showSetupWarningButton {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            viewModel.openSetupChecklist()
+                        } label: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Color.orange)
+                        }
+                        .accessibilityLabel("Setup Checklist")
+                        .help(viewModel.setupChecklistTooltip)
+                    }
                 }
-                .animation(.easeOut(duration: 0.16), value: isDropTargeted)
-        }
-        .frame(minWidth: 860, minHeight: 580)
+
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        viewModel.toggleSettings()
+                    } label: {
+                        Image(systemName: viewModel.isShowingSettings ? "gearshape.fill" : "gearshape")
+                            .foregroundStyle(viewModel.isShowingSettings ? Color.accentColor : Color.primary)
+                    }
+                    .accessibilityLabel("Settings")
+                    .help(viewModel.isShowingSettings ? "Close Settings" : "Settings (⌘,)")
+                }
+            }
+            .overlay(alignment: .bottom) {
+                FloatingActivityPill(viewModel: viewModel)
+            }
+            .overlay {
+                if isDropTargeted {
+                    dmgDropOverlay
+                        .transition(.opacity)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleFileDrop(providers: providers)
+            }
+            .animation(.easeOut(duration: 0.16), value: isDropTargeted)
         .sheet(item: $viewModel.pendingInstallRequest) { request in
             InstallConfirmationSheet(
                 request: request,
@@ -74,6 +158,30 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Nix App Store will install its prebuilt binary via Nix (no local compiling), update your LaunchAgent if enabled, move the standalone app to Trash, and relaunch the Nix-managed copy.")
+        }
+        .confirmationDialog(
+            "Move Homebrew to Nix?",
+            isPresented: $viewModel.showAdoptHomebrewConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Move Homebrew to Nix") {
+                viewModel.adoptHomebrewInNix()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Captures your current Homebrew taps, formulae, and casks into apps.json and enables nix-darwin's declarative `homebrew` module in flake.nix.")
+        }
+        .confirmationDialog(
+            "Delete Homebrew from your Mac?",
+            isPresented: $viewModel.showUninstallHomebrewConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Homebrew", role: .destructive) {
+                viewModel.uninstallHomebrew()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Runs Homebrew's official uninstaller, removes \(viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix), and disables declarative Homebrew in apps.json if enabled.")
         }
         .confirmationDialog(
             "Stop tracking \(viewModel.pendingExternalSourceRemoval?.name ?? "source")?",
@@ -176,40 +284,12 @@ struct ContentView: View {
         }
     }
 
-    private var sidebarView: some View {
-        List(StoreSidebarTab.allCases, selection: $viewModel.selectedTab) { tab in
-            HStack(spacing: 9) {
-                Label(tab.rawValue, systemImage: tab.symbolName)
-                    .font(.system(size: 14, weight: .medium))
-                Spacer()
-                if tab == .apps && viewModel.updatesCount > 0 {
-                    Text("\(viewModel.updatesCount)")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.accentColor))
-                        .foregroundColor(.white)
-                }
-                if tab == .settings && !viewModel.envStatus.isReady {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundColor(.orange)
-                        .font(.caption)
-                }
-            }
-            .padding(.vertical, 3)
-            .tag(tab)
-        }
-        .listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 185, ideal: 210, max: 250)
-    }
-
     @ViewBuilder
     private var detailView: some View {
-        switch viewModel.selectedTab {
-        case .apps:
-            AppsView(viewModel: viewModel)
-        case .settings:
+        if viewModel.isShowingSettings {
             SettingsView(viewModel: viewModel)
+        } else {
+            AppsView(viewModel: viewModel)
         }
     }
 

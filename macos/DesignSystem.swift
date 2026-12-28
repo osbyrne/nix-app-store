@@ -185,6 +185,36 @@ struct PillSegmentedControl<Option: Identifiable & Hashable>: View {
     }
 }
 
+/// Displays an update version transition: old version, arrow, and new version.
+struct VersionTransitionLabel: View {
+    let oldVersion: String
+    let newVersion: String
+
+    var body: some View {
+        let oldText = oldVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newText = newVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack(spacing: 4) {
+            if !oldText.isEmpty {
+                Text(oldText)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Image(systemName: "arrow.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundColor(.secondary)
+            Text(newText)
+                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .foregroundColor(.accentColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(oldText.isEmpty ? "Update to \(newText)" : "Update from \(oldText) to \(newText)")
+    }
+}
+
 // MARK: - Liquid Glass Surface Modifiers
 
 extension View {

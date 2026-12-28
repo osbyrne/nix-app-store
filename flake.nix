@@ -75,10 +75,7 @@
           preCommit = self.checks.${system}.pre-commit-check;
           platformPackages =
             if pkgs.stdenv.hostPlatform.isDarwin then
-              [
-                pkgs.swift
-                pkgs.darwin.sigtool
-              ]
+              [ ]
             else
               [
                 (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
@@ -87,9 +84,10 @@
                 pkgs.gobject-introspection
                 pkgs.clang
               ];
+          mkDevShell = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.mkShellNoCC else pkgs.mkShell;
         in
         {
-          default = pkgs.mkShell {
+          default = mkDevShell {
             packages = [
               self.packages.${system}.blood
               pkgs.nixfmt

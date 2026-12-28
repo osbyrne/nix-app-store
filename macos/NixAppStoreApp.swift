@@ -26,9 +26,16 @@ struct NixAppStoreApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 980, height: 680)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    viewModel.openSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("Search or Install from URL…") {
-                    viewModel.selectedTab = .apps
+                    viewModel.closeSettings()
                     NotificationCenter.default.post(name: .focusUnifiedInput, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
@@ -41,7 +48,7 @@ struct NixAppStoreApp: App {
                 Divider()
 
                 Button("Check for Updates") {
-                    viewModel.selectedTab = .apps
+                    viewModel.closeSettings()
                     viewModel.checkForUpdates()
                 }
                 .keyboardShortcut("r", modifiers: .command)
@@ -73,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if pendingUpdateAll {
             pendingUpdateAll = false
             Task { @MainActor in
-                viewModel.selectedTab = .apps
+                viewModel.closeSettings()
                 viewModel.updateAll()
             }
         }
@@ -117,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             if let vm = self?.viewModel {
                 Task { @MainActor in
-                    vm.selectedTab = .apps
+                    vm.closeSettings()
                     vm.updateAll()
                 }
             } else {

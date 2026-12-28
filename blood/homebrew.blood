@@ -1,0 +1,911 @@
+namespace nix_app_store
+
+pub struct VerifiedNixPkg {
+    pub attr: str
+    pub pname: str
+    pub version: str
+    pub description: str
+}
+
+pub struct MigrateHomebrewItem {
+    pub brew_name: str
+    pub is_cask: bool
+    pub nixpkgs_attr: str
+    pub display_name: str
+    pub description: str
+}
+
+pub struct BrewResolveResult {
+    pub resolved: Vec<InstallRequest>
+    pub unresolved: Vec<str>
+}
+
+pub fn locate_brew_binary() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let candidates = [
+        "/opt/homebrew/bin/brew",
+        "/usr/local/bin/brew",
+        "/home/linuxbrew/.linuxbrew/bin/brew",
+    ]
+    for p in candidates {
+        if is_executable_file(p) {
+            return p.clone()
+        }
+    }
+    let res = try { run_capturing("/usr/bin/which", ["brew"], "", [])? } catch {
+        _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+    }
+    if res.exit_code == 0u8 {
+        let found = res.stdout.trim()
+        if !found.is_empty() && is_executable_file(found) {
+            return found
+        }
+    }
+    ""
+}
+
+pub fn brew_prefix_for(brew_bin: str) -> str {
+    if brew_bin.ends_with("/bin/brew") && brew_bin.len() > 9 {
+        return brew_bin[0..brew_bin.len() - 9].clone()
+    }
+    ""
+}
+
+pub fn normalize_brew_token(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "" }
+    let parts = trimmed.split("/")
+    let leaf = if parts.is_empty() { trimmed } else { parts[parts.len() - 1].clone() }
+    ascii_lower(leaf.trim())
+}
+
+fn strip_brew_version_suffix(token: str) -> (str, str) {
+    let at_pos = try { token.find("@")? } catch { NotFound => token.len() }
+    if at_pos < token.len() {
+        let base = token[0..at_pos].clone()
+        let ver = token[at_pos + 1..token.len()].clone()
+        return (base, ver)
+    }
+    (token.clone(), "")
+}
+
+/// Parses Homebrew install commands (`brew install ...`, `brew reinstall ...`) or
+/// `https://formulae.brew.sh/{formula,cask}/<name>` URLs into `(tokens, is_cask)`.
+pub fn parse_brew_install_input(raw: str) -> Option<(Vec<str>, bool)> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let lower = ascii_lower(trimmed)
+
+    // Handle https://formulae.brew.sh/formula/<name> and /cask/<name>
+    if lower.starts_with("https://formulae.brew.sh/formula/") || lower.starts_with("http://formulae.brew.sh/formula/") {
+        let idx = try { lower.find("/formula/")? } catch { NotFound => return .None }
+        let rest = trimmed[idx + 9..trimmed.len()].trim_bytes { b => b == 47u8 }
+        let name = normalize_brew_token(rest.split("?")[0].split("#")[0])
+        if !name.is_empty() {
+            return .Some(([name], false))
+        }
+        return .None
+    }
+    if lower.starts_with("https://formulae.brew.sh/cask/") || lower.starts_with("http://formulae.brew.sh/cask/") {
+        let idx = try { lower.find("/cask/")? } catch { NotFound => return .None }
+        let rest = trimmed[idx + 6..trimmed.len()].trim_bytes { b => b == 47u8 }
+        let name = normalize_brew_token(rest.split("?")[0].split("#")[0])
+        if !name.is_empty() {
+            return .Some(([name], true))
+        }
+        return .None
+    }
+
+    // Handle `brew install ...` / `brew reinstall ...` / `brew cask install ...`
+    let words: Vec<str> = []
+    for part in trimmed.split(" ") {
+        let w = part.trim()
+        if !w.is_empty() {
+            words.push(w)
+        }
+    }
+    if words.len() < 3 { return .None }
+    if ascii_lower(words[0]) != "brew" { return .None }
+
+    let sub = ascii_lower(words[1])
+    let start_idx = 2u64
+    let is_cask = false
+    if sub == "cask" && words.len() >= 4 && (ascii_lower(words[2]) == "install" || ascii_lower(words[2]) == "reinstall") {
+        is_cask = true
+        start_idx = 3u64
+    } else if sub != "install" && sub != "reinstall" {
+        return .None
+    }
+
+    let names: Vec<str> = []
+    for i in start_idx..words.len() {
+        let w = words[i]
+        let lw = ascii_lower(w)
+        if lw == "--cask" || lw == "--casks" || lw == "-c" {
+            is_cask = true
+            continue
+        }
+        if lw == "--formula" || lw == "--formulae" {
+            is_cask = false
+            continue
+        }
+        if w.starts_with("-") {
+            continue
+        }
+        let clean = w.trim_bytes { b => b == 34u8 || b == 39u8 || b == 44u8 || b == 59u8 }
+        if !clean.is_empty() {
+            names.push(clean)
+        }
+    }
+    if names.is_empty() { return .None }
+    .Some((names, is_cask))
+}
+
+fn push_unique_candidate(mut out: Vec<str>, attr: str) {
+    let clean = attr.trim()
+    if clean.is_empty() { return }
+    for existing in out {
+        if existing == clean { return }
+    }
+    out.push(clean)
+}
+
+fn brew_alias_lookup(token: str, is_cask: bool) -> str {
+    // Well-known Homebrew -> nixpkgs attribute mappings where names differ
+    if token == "visual-studio-code" { return "vscode" }
+    if token == "alt-tab" { return "alt-tab-macos" }
+    if token == "1password" { return "_1password-gui" }
+    if token == "1password-cli" { return "_1password-cli" }
+    if token == "zed" { return "zed-editor" }
+    if token == "ghostty" { return "ghostty-bin" }
+    if token == "firefox" { return "firefox-bin" }
+    if token == "vlc" { return "vlc-bin" }
+    if token == "brave-browser" { return "brave" }
+    if token == "arc" { return "arc-browser" }
+    if token == "bitwarden" { return if is_cask { "bitwarden-desktop" } else { "bitwarden-cli" } }
+    if token == "signal" { return "signal-desktop" }
+    if token == "telegram" { return "telegram-desktop" }
+    if token == "notion" { return "notion-app-enhanced" }
+    if token == "linear-linear" { return "linear" }
+    if token == "cursor" { return "code-cursor" }
+    if token == "warp" { return "warp-terminal" }
+    if token == "docker" { return if is_cask { "colima" } else { "docker-client" } }
+    if token == "tailscale-app" { return "tailscale" }
+    if token == "gnu-sed" { return "gnused" }
+    if token == "gnu-tar" { return "gnutar" }
+    if token == "grep" { return "gnugrep" }
+    if token == "make" { return "gnumake" }
+    if token == "git-delta" { return "delta" }
+    if token == "yq" { return "yq-go" }
+    if token == "kubernetes-cli" { return "kubectl" }
+    if token == "helm" { return "kubernetes-helm" }
+    if token == "awscli" { return "awscli2" }
+    if token == "gcloud-cli" || token == "google-cloud-sdk" { return "google-cloud-sdk" }
+    if token == "node" { return "nodejs" }
+    if token == "rust" { return "rustc" }
+    if token == "python" || token == "python3" { return "python3" }
+    if token == "postgres" || token == "postgresql" { return "postgresql" }
+    if token == "openjdk" { return "jdk" }
+    if token == "the_silver_searcher" { return "silver-searcher" }
+    if token == "ag" { return "silver-searcher" }
+    if token == "rg" { return "ripgrep" }
+    if token == "nvim" { return "neovim" }
+    if token == "gh" { return "gh" }
+    if token == "httpie" { return "httpie" }
+    if token == "spotify" { return "spotify" }
+    if token == "obsidian" { return "obsidian" }
+    if token == "raycast" { return "raycast" }
+    if token == "iina" { return "iina" }
+    if token == "iterm2" { return "iterm2" }
+    if token == "rectangle" { return "rectangle" }
+    if token == "stats" { return "stats" }
+    if token == "orbstack" { return "orbstack" }
+    if token == "utm" { return "utm" }
+    if token == "wezterm" { return "wezterm" }
+    if token == "alacritty" { return "alacritty" }
+    if token == "kitty" { return "kitty" }
+    if token == "discord" { return "discord" }
+    if token == "slack" { return "slack" }
+    if token == "bruno" { return "bruno" }
+    if token == "insomnia" { return "insomnia" }
+    if token == "postman" { return "postman" }
+    if token == "tableplus" { return "tableplus" }
+    if token == "blender" { return "blender" }
+    if token == "gimp" { return "gimp" }
+    if token == "inkscape" { return "inkscape" }
+    ""
+}
+
+pub fn brew_to_nixpkgs_candidates(raw_token: str, is_cask: bool) -> Vec<str> {
+    let token = normalize_brew_token(raw_token)
+    let out: Vec<str> = []
+    if token.is_empty() { return out }
+
+    let (base, ver) = strip_brew_version_suffix(token)
+
+    // 1. Explicit alias map
+    let alias_exact = brew_alias_lookup(token, is_cask)
+    if !alias_exact.is_empty() {
+        push_unique_candidate(mut out, alias_exact)
+    }
+    if base != token {
+        let alias_base = brew_alias_lookup(base, is_cask)
+        if !alias_base.is_empty() {
+            push_unique_candidate(mut out, alias_base)
+        }
+    }
+
+    // 2. Curated catalog match
+    let catalog = curated_apps()
+    for cat in catalog {
+        let cat_attr_lower = ascii_lower(cat.attr)
+        let cat_name_slug = ascii_lower(cat.name).replace(" ", "-")
+        let stripped = cat_attr_lower
+            .replace("-bin", "")
+            .replace("-desktop", "")
+            .replace("-macos", "")
+        if base == cat_attr_lower || base == stripped || base == cat_name_slug {
+            push_unique_candidate(mut out, cat.attr.clone())
+        }
+    }
+
+    // 3. Versioned formula heuristics (e.g. node@22 -> nodejs_22, nodejs; python@3.13 -> python313, python3)
+    if !ver.is_empty() {
+        let compact_ver = ver.replace(".", "")
+        if base == "python" {
+            push_unique_candidate(mut out, "python$compact_ver")
+            push_unique_candidate(mut out, "python3")
+        } else if base == "node" {
+            push_unique_candidate(mut out, "nodejs_$compact_ver")
+            push_unique_candidate(mut out, "nodejs")
+        } else if base == "postgresql" || base == "postgres" {
+            push_unique_candidate(mut out, "postgresql_$compact_ver")
+            push_unique_candidate(mut out, "postgresql")
+        } else if base == "openjdk" {
+            push_unique_candidate(mut out, "jdk$compact_ver")
+            push_unique_candidate(mut out, "jdk")
+        } else {
+            push_unique_candidate(mut out, "${base}_$compact_ver")
+            push_unique_candidate(mut out, base.clone())
+        }
+    }
+
+    // 4. Direct token + common macOS suffixes
+    push_unique_candidate(mut out, base.clone())
+    if is_cask {
+        push_unique_candidate(mut out, "$base-bin")
+        push_unique_candidate(mut out, "$base-desktop")
+        push_unique_candidate(mut out, "$base-macos")
+    }
+    if base.contains("_") {
+        push_unique_candidate(mut out, base.replace("_", "-"))
+    }
+    out
+}
+
+/// Checks a batch of candidate nixpkgs attribute names in ONE fast `nix eval --json` call.
+pub fn verify_nixpkgs_candidates(
+    config: AppConfig,
+    candidates: Vec<str>,
+) -> Map<str, VerifiedNixPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let result: Map<str, VerifiedNixPkg> = Map.new()
+    if candidates.is_empty() { return result }
+
+    // Filter to safe attribute identifiers only
+    let safe_cands: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for c in candidates {
+        if seen.contains(c) { continue }
+        let valid = try {
+            validate_package_attr(c)?
+            true
+        } catch { _ => false }
+        if valid {
+            seen.insert(c.clone())
+            safe_cands.push(c.clone())
+        }
+    }
+    if safe_cands.is_empty() { return result }
+
+    let encoded_list: Vec<str> = []
+    for c in safe_cands {
+        encoded_list.push(std.json.encode(c))
+    }
+    let nix_list = "[ ${std.text.join(encoded_list, " ")} ]"
+    let expr = "pkgs:\nlet\n  lib = pkgs.lib;\n  names = $nix_list;\n  checkOne = attr:\n    let\n      parts = lib.splitString \".\" attr;\n      pkg = lib.attrByPath parts null pkgs;\n      evalRes = builtins.tryEval (\n        if pkg != null && lib.isDerivation pkg && !(pkg.meta.broken or false) && lib.meta.availableOn pkgs.stdenv.hostPlatform pkg then\n          {\n            ok = true;\n            inherit attr;\n            pname = pkg.pname or attr;\n            version = pkg.version or \"\";\n            description = pkg.meta.description or \"\";\n          }\n        else\n          { ok = false; }\n      );\n    in\n    if evalRes.success && evalRes.value.ok then evalRes.value else null;\nin\nbuiltins.filter (x: x != null) (map checkOne names)"
+
+    let extra_env: Vec<(str, str)> = if config.allow_unfree { [("NIXPKGS_ALLOW_UNFREE", "1")] } else { [] }
+    let target = "github:NixOS/nixpkgs/nixpkgs-unstable#legacyPackages.${current_architecture()}"
+    let res = try {
+        run_capturing(
+            config.nix_bin,
+            ["--extra-experimental-features", "nix-command flakes", "eval", "--impure", "--json", target, "--apply", expr],
+            "",
+            extra_env,
+        )?
+    } catch {
+        _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+    }
+    if res.exit_code != 0u8 {
+        return result
+    }
+    let root = std.json.Value.parse(res.stdout) ?? std.json.Value.Null
+    if root is .List { items } {
+        for i in 0..items.len() {
+            let it = items.get(i)
+            let attr = jstr(it, "attr")
+            if !attr.is_empty() {
+                result.insert(attr.clone(), VerifiedNixPkg {
+                    attr
+                    pname: jstr(it, "pname")
+                    version: jstr(it, "version")
+                    description: jstr(it, "description")
+                })
+            }
+        }
+    }
+    result
+}
+
+fn parse_brew_versions_map(stdout: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for line in stdout.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let sp = try { trimmed.find(" ")? } catch { NotFound => trimmed.len() }
+        if sp < trimmed.len() {
+            let name = trimmed[0..sp].trim()
+            let ver = trimmed[sp + 1..trimmed.len()].trim()
+            if !name.is_empty() {
+                out.insert(name, ver)
+            }
+        } else {
+            out.insert(trimmed, "")
+        }
+    }
+    out
+}
+
+fn read_brew_installed_raw(
+    brew_bin: str,
+) -> (Vec<str>, Vec<str>, Map<str, str>, Vec<str>, Map<str, str>) needs { std.sys.Env, std.sys.Process } {
+    // 1. Custom taps (excluding default homebrew/core & homebrew/cask)
+    let taps: Vec<str> = []
+    let tap_res = try { run_capturing(brew_bin, ["tap"], "", [])? } catch {
+        _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+    }
+    if tap_res.exit_code == 0u8 {
+        for line in tap_res.stdout.lines() {
+            let t = line.trim()
+            let lt = ascii_lower(t)
+            if !t.is_empty() && lt != "homebrew/core" && lt != "homebrew/cask" {
+                taps.push(t)
+            }
+        }
+    }
+
+    // 2. Explicitly installed formula leaves (not transitive deps)
+    let leaves: Vec<str> = []
+    let leaves_res = try { run_capturing(brew_bin, ["leaves"], "", [])? } catch {
+        _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+    }
+    if leaves_res.exit_code == 0u8 {
+        for line in leaves_res.stdout.lines() {
+            let f = line.trim()
+            if !f.is_empty() {
+                leaves.push(f)
+            }
+        }
+    }
+
+    // 3. Formula versions
+    let f_ver_res = try { run_capturing(brew_bin, ["list", "--formula", "--versions"], "", [])? } catch {
+        _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+    }
+    let formula_versions = if f_ver_res.exit_code == 0u8 {
+        parse_brew_versions_map(f_ver_res.stdout)
+    } else {
+        Map.new()
+    }
+
+    // 4. Installed casks + versions
+    let casks: Vec<str> = []
+    let c_ver_res = try { run_capturing(brew_bin, ["list", "--cask", "--versions"], "", [])? } catch {
+        _ => RunResult { exit_code: 1u8, stdout: "", stderr: "" }
+    }
+    let cask_versions = if c_ver_res.exit_code == 0u8 {
+        parse_brew_versions_map(c_ver_res.stdout)
+    } else {
+        Map.new()
+    }
+    if c_ver_res.exit_code == 0u8 {
+        for line in c_ver_res.stdout.lines() {
+            let trimmed = line.trim()
+            if trimmed.is_empty() { continue }
+            let sp = try { trimmed.find(" ")? } catch { NotFound => trimmed.len() }
+            let cname = trimmed[0..sp].trim()
+            if !cname.is_empty() {
+                casks.push(cname)
+            }
+        }
+    }
+
+    (taps, leaves, formula_versions, casks, cask_versions)
+}
+
+fn build_homebrew_packages(
+    leaves: Vec<str>,
+    formula_versions: Map<str, str>,
+    casks: Vec<str>,
+    cask_versions: Map<str, str>,
+    manifest: StoreManifest,
+    verified: Map<str, VerifiedNixPkg>,
+    use_verified_only: bool,
+) -> Vec<HomebrewPackage> {
+    let managed_attrs: Set<str> = Set.new()
+    let managed_names: Set<str> = Set.new()
+    for app in manifest.apps {
+        if !app.attr.is_empty() { managed_attrs.insert(ascii_lower(app.attr)) }
+        managed_names.insert(ascii_lower(app.name))
+    }
+
+    let catalog = curated_apps()
+    let catalog_by_attr: Map<str, CatalogApp> = Map.new()
+    for cat in catalog {
+        catalog_by_attr.insert(ascii_lower(cat.attr), cat.clone())
+    }
+
+    let raw_items: Vec<(str, bool, str)> = []
+    for f in leaves {
+        let leaf_key = normalize_brew_token(f)
+        let ver = formula_versions.get_cloned(f) ?? formula_versions.get_cloned(leaf_key) ?? ""
+        raw_items.push((f.clone(), false, ver))
+    }
+    for c in casks {
+        let ver = cask_versions.get_cloned(c) ?? ""
+        raw_items.push((c.clone(), true, ver))
+    }
+
+    let out: Vec<HomebrewPackage> = []
+    for pair in raw_items {
+        let (name, is_cask, version) = pair
+        let cands = brew_to_nixpkgs_candidates(name, is_cask)
+        let matched_attr = ""
+        let display_name = prettify_package_name(normalize_brew_token(name))
+        let summary = ""
+
+        // Prefer live-verified nixpkgs match first
+        for cand in cands {
+            if verified.get_cloned(cand) is .Some(vpkg) {
+                matched_attr = vpkg.attr.clone()
+                summary = vpkg.description.clone()
+                if catalog_by_attr.get_cloned(ascii_lower(matched_attr)) is .Some(cat) {
+                    display_name = cat.name.clone()
+                    if summary.is_empty() { summary = cat.summary.clone() }
+                }
+                break
+            }
+        }
+
+        // Fall back to curated catalog + explicit alias table during fast scan
+        if matched_attr.is_empty() && !use_verified_only {
+            for cand in cands {
+                if catalog_by_attr.get_cloned(ascii_lower(cand)) is .Some(cat) {
+                    matched_attr = cat.attr.clone()
+                    display_name = cat.name.clone()
+                    summary = cat.summary.clone()
+                    break
+                }
+            }
+            if matched_attr.is_empty() {
+                let alias = brew_alias_lookup(normalize_brew_token(name), is_cask)
+                if !alias.is_empty() {
+                    matched_attr = alias
+                }
+            }
+        }
+
+        let already = (!matched_attr.is_empty() && managed_attrs.contains(ascii_lower(matched_attr)))
+            || managed_names.contains(ascii_lower(display_name))
+            || managed_names.contains(normalize_brew_token(name))
+
+        out.push(HomebrewPackage {
+            name: name.clone()
+            is_cask
+            version: version.clone()
+            nixpkgs_attr: matched_attr
+            display_name
+            summary
+            already_in_nix: already
+        })
+    }
+
+    out.sort_by { a, b =>
+        // Migratable packages first, then casks, then alphabetical
+        let am = !a.nixpkgs_attr.is_empty() && !a.already_in_nix
+        let bm = !b.nixpkgs_attr.is_empty() && !b.already_in_nix
+        if am != bm { return if am { Ordering.Less } else { Ordering.Greater } }
+        if a.is_cask != b.is_cask { return if a.is_cask { Ordering.Less } else { Ordering.Greater } }
+        cmp_ascii_case_insensitive(a.name, b.name)
+    }
+    out
+}
+
+pub fn inspect_homebrew_status(
+    config: AppConfig,
+    manifest: StoreManifest,
+    verify_with_nix: bool,
+) -> HomebrewStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.os.linux() {
+        return HomebrewStatus {}
+    }
+    let brew_bin = locate_brew_binary()
+    if brew_bin.is_empty() {
+        return HomebrewStatus {
+            installed: false
+            managed_by_nix: manifest.homebrew.enabled
+        }
+    }
+    let prefix = brew_prefix_for(brew_bin)
+    let (taps, leaves, formula_versions, casks, cask_versions) = read_brew_installed_raw(brew_bin)
+
+    let verified: Map<str, VerifiedNixPkg> = if verify_with_nix {
+        let all_cands: Vec<str> = []
+        for f in leaves {
+            for c in brew_to_nixpkgs_candidates(f, false) {
+                push_unique_candidate(mut all_cands, c)
+            }
+        }
+        for c in casks {
+            for cand in brew_to_nixpkgs_candidates(c, true) {
+                push_unique_candidate(mut all_cands, cand)
+            }
+        }
+        verify_nixpkgs_candidates(config, all_cands)
+    } else {
+        Map.new()
+    }
+
+    let packages = build_homebrew_packages(
+        leaves,
+        formula_versions,
+        casks,
+        cask_versions,
+        manifest,
+        verified,
+        verify_with_nix && verified.len() > 0,
+    )
+
+    HomebrewStatus {
+        installed: true
+        brew_bin
+        prefix
+        managed_by_nix: manifest.homebrew.enabled
+        taps
+        packages
+    }
+}
+
+pub fn resolve_brew_formulas_to_requests(
+    config: AppConfig,
+    raw_input: str,
+) -> BrewResolveResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    let .Some((tokens, is_cask)) = parse_brew_install_input(raw_input) else {
+        fail OpError { message: "Not a valid Homebrew install command or formula URL." }
+    }
+
+    let all_cands: Vec<str> = []
+    for tok in tokens {
+        for c in brew_to_nixpkgs_candidates(tok, is_cask) {
+            push_unique_candidate(mut all_cands, c)
+        }
+    }
+
+    let verified = verify_nixpkgs_candidates(config, all_cands)
+    let catalog = curated_apps()
+    let catalog_by_attr: Map<str, CatalogApp> = Map.new()
+    for cat in catalog {
+        catalog_by_attr.insert(ascii_lower(cat.attr), cat.clone())
+    }
+
+    let resolved: Vec<InstallRequest> = []
+    let unresolved: Vec<str> = []
+
+    for tok in tokens {
+        let cands = brew_to_nixpkgs_candidates(tok, is_cask)
+        let picked_attr = ""
+        let picked_name = prettify_package_name(normalize_brew_token(tok))
+        let picked_desc = ""
+
+        for cand in cands {
+            if verified.get_cloned(cand) is .Some(vpkg) {
+                picked_attr = vpkg.attr.clone()
+                picked_desc = vpkg.description.clone()
+                if catalog_by_attr.get_cloned(ascii_lower(picked_attr)) is .Some(cat) {
+                    picked_name = cat.name.clone()
+                    if picked_desc.is_empty() { picked_desc = cat.summary.clone() }
+                }
+                break
+            }
+        }
+
+        // If nix eval wasn't available, fall back to curated catalog or explicit alias
+        if picked_attr.is_empty() && verified.len() == 0 {
+            for cand in cands {
+                if catalog_by_attr.get_cloned(ascii_lower(cand)) is .Some(cat) {
+                    picked_attr = cat.attr.clone()
+                    picked_name = cat.name.clone()
+                    picked_desc = cat.summary.clone()
+                    break
+                }
+            }
+            if picked_attr.is_empty() {
+                let alias = brew_alias_lookup(normalize_brew_token(tok), is_cask)
+                if !alias.is_empty() {
+                    picked_attr = alias
+                }
+            }
+        }
+
+        if picked_attr.is_empty() {
+            unresolved.push(tok.clone())
+        } else {
+            resolved.push(InstallRequest {
+                display_name: picked_name
+                kind: .Nixpkgs
+                nixpkgs_attr: picked_attr
+                description: if picked_desc.is_empty() { "Mapped from Homebrew ($tok)" } else { picked_desc }
+                source_url: raw_input.trim()
+            })
+        }
+    }
+
+    BrewResolveResult { resolved, unresolved }
+}
+
+fn remove_name_from_list(list: Vec<str>, target: str) -> Vec<str> {
+    let lower_target = ascii_lower(target)
+    let norm_target = normalize_brew_token(target)
+    let out: Vec<str> = []
+    for item in list {
+        if ascii_lower(item) != lower_target && normalize_brew_token(item) != norm_target {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+pub fn batch_migrate_homebrew_to_nix(
+    config: AppConfig,
+    items: Vec<MigrateHomebrewItem>,
+    log: LogTarget,
+) -> Vec<StoreAppEntry> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    if items.is_empty() { return [] }
+    let brew_bin = locate_brew_binary()
+    if brew_bin.is_empty() {
+        fail OpError { message: "Homebrew is not installed." }
+    }
+
+    let status = inspect_environment(config)
+    if !status.nix_installed {
+        fail OpError { message: "Determinate Nix is not installed. Complete Setup first." }
+    }
+    if !status.flake_exists {
+        initialize_store_flake(config, true, log)?
+    }
+
+    let requests: Vec<InstallRequest> = []
+    for it in items {
+        if !it.nixpkgs_attr.is_empty() {
+            requests.push(InstallRequest {
+                display_name: if it.display_name.is_empty() { prettify_package_name(it.nixpkgs_attr) } else { it.display_name.clone() }
+                kind: .Nixpkgs
+                nixpkgs_attr: it.nixpkgs_attr.clone()
+                description: it.description.clone()
+            })
+        }
+    }
+
+    let is_managed = is_managed_store_flake(config_flake_file(config))
+    let snap = try { take_manifest_snapshot(config.flake_path)? } catch {
+        e => fail OpError { message: manifest_error_message(e) }
+    }
+
+    let outcome: Result<Vec<StoreAppEntry>, OpError> = try {
+        emit_log(log, "Adding ${requests.len()} Homebrew package(s) to Nix App Store...")
+        let (manifest, added) = try { add_manifest_apps_batch(config.flake_path, requests)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        // Keep declarative homebrew list in sync if enabled
+        if manifest.homebrew.enabled {
+            for it in items {
+                if it.is_cask {
+                    manifest.homebrew.casks = remove_name_from_list(manifest.homebrew.casks, it.brew_name)
+                } else {
+                    manifest.homebrew.brews = remove_name_from_list(manifest.homebrew.brews, it.brew_name)
+                }
+            }
+            try { save_manifest(config.flake_path, manifest)? } catch {
+                e => fail OpError { message: manifest_error_message(e) }
+            }
+        }
+        if is_managed {
+            write_managed_flake(config, manifest, true)?
+            emit_log(log, "Updated Nix App Store flake.nix.")
+        }
+        apply_configuration(config, false, log)?
+        .Ok(added)
+    } catch {
+        e => .Err(e)
+    }
+
+    match outcome {
+        .Ok(added) => {
+            for it in items {
+                emit_log(log, "Uninstalling ${it.brew_name} from Homebrew...")
+                let args: Vec<str> = if it.is_cask {
+                    ["uninstall", "--cask", it.brew_name.clone()]
+                } else {
+                    ["uninstall", it.brew_name.clone()]
+                }
+                let res = try { run_capturing(brew_bin, args, "", [])? } catch {
+                    _ => RunResult { exit_code: 1u8, stdout: "", stderr: "Failed to run brew uninstall" }
+                }
+                if res.exit_code != 0u8 {
+                    emit_log(log, "Warning: brew uninstall ${it.brew_name} failed: ${res.stderr.trim()}")
+                }
+            }
+            emit_log(log, "Cleaning unused Homebrew dependencies (brew autoremove)...")
+            let _ = try { run_capturing(brew_bin, ["autoremove"], "", [])? } catch {
+                _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+            }
+            emit_log(log, "Migrated ${items.len()} package(s) from Homebrew to Nix.")
+            added
+        }
+        .Err(err) => {
+            emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
+            restore_manifest_snapshot(config.flake_path, snap)
+            fail err
+        }
+    }
+}
+
+pub fn uninstall_homebrew_package_only(
+    config: AppConfig,
+    brew_name: str,
+    is_cask: bool,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let brew_bin = locate_brew_binary()
+    if brew_bin.is_empty() {
+        fail OpError { message: "Homebrew is not installed." }
+    }
+    emit_log(log, "Removing $brew_name from Homebrew...")
+    let args: Vec<str> = if is_cask {
+        ["uninstall", "--cask", brew_name.clone()]
+    } else {
+        ["uninstall", brew_name.clone()]
+    }
+    let res = run_capturing(brew_bin, args, "", [])?
+    if res.exit_code != 0u8 {
+        fail OpError { message: "brew uninstall $brew_name failed: ${res.stderr.trim()}" }
+    }
+    let _ = try { run_capturing(brew_bin, ["autoremove"], "", [])? } catch {
+        _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
+    }
+
+    let manifest = load_manifest(config.flake_path)
+    if manifest.homebrew.enabled {
+        if is_cask {
+            manifest.homebrew.casks = remove_name_from_list(manifest.homebrew.casks, brew_name)
+        } else {
+            manifest.homebrew.brews = remove_name_from_list(manifest.homebrew.brews, brew_name)
+        }
+        let _ = try { save_manifest(config.flake_path, manifest)? } catch { _ => () }
+    }
+    emit_log(log, "Removed $brew_name from Homebrew.")
+}
+
+/// Captures current Homebrew taps, formula leaves, and casks into apps.json and enables
+/// declarative `homebrew` management via nix-darwin.
+pub fn adopt_homebrew_in_nix(
+    config: AppConfig,
+    log: LogTarget,
+) -> StoreHomebrewConfig needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let brew_bin = locate_brew_binary()
+    if brew_bin.is_empty() {
+        fail OpError { message: "Homebrew is not installed." }
+    }
+    let status = inspect_environment(config)
+    if !status.nix_installed {
+        fail OpError { message: "Determinate Nix is not installed. Complete Setup first." }
+    }
+    if !status.flake_exists {
+        initialize_store_flake(config, true, log)?
+    }
+    let is_managed = is_managed_store_flake(config_flake_file(config))
+    if !is_managed {
+        fail OpError {
+            message: "Your flake at ${config.flake_path} is a custom dotfiles flake. Add `homebrew.enable = true;` in your dotfiles flake, or switch to the managed Nix App Store flake."
+        }
+    }
+
+    let (taps, leaves, _, casks, _) = read_brew_installed_raw(brew_bin)
+    let hb_cfg = StoreHomebrewConfig {
+        enabled: true
+        taps
+        brews: leaves
+        casks
+    }
+
+    let snap = try { take_manifest_snapshot(config.flake_path)? } catch {
+        e => fail OpError { message: manifest_error_message(e) }
+    }
+
+    let outcome: Result<(), OpError> = try {
+        let manifest = load_manifest(config.flake_path)
+        manifest.homebrew = hb_cfg.clone()
+        try { save_manifest(config.flake_path, manifest)? } catch {
+            e => fail OpError { message: manifest_error_message(e) }
+        }
+        write_managed_flake(config, manifest, true)?
+        emit_log(log, "Saved declarative Homebrew config (${hb_cfg.brews.len()} brews, ${hb_cfg.casks.len()} casks, ${hb_cfg.taps.len()} taps) into apps.json.")
+        apply_configuration(config, false, log)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+
+    match outcome {
+        .Ok(()) => {
+            emit_log(log, "Homebrew is now declaratively managed by Nix.")
+            hb_cfg
+        }
+        .Err(err) => {
+            emit_log(log, "Rolling back apps.json, flake.nix and flake.lock after error...")
+            restore_manifest_snapshot(config.flake_path, snap)
+            fail err
+        }
+    }
+}
+
+/// Removes Homebrew completely once its packages have been migrated to Nix.
+pub fn uninstall_homebrew(
+    config: AppConfig,
+    log: LogTarget,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    let brew_bin = locate_brew_binary()
+    if brew_bin.is_empty() {
+        fail OpError { message: "Homebrew is already removed." }
+    }
+    let prefix = brew_prefix_for(brew_bin)
+
+    // First disable declarative homebrew in apps.json if enabled
+    let manifest = load_manifest(config.flake_path)
+    if manifest.homebrew.enabled {
+        emit_log(log, "Disabling declarative Homebrew in apps.json...")
+        manifest.homebrew = StoreHomebrewConfig {}
+        let _ = try { save_manifest(config.flake_path, manifest)? } catch { _ => () }
+        if is_managed_store_flake(config_flake_file(config)) {
+            write_managed_flake(config, manifest, true)?
+            apply_configuration(config, false, log)?
+        }
+    }
+
+    emit_log(log, "Running official Homebrew uninstaller (NONINTERACTIVE=1)...")
+    let cmd = "NONINTERACTIVE=1 /bin/bash -c \"$(/usr/bin/curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)\""
+    let code = run_streaming("/bin/bash", ["-c", cmd.clone()], "", [], log)?
+    if code != 0u8 || is_executable_file(brew_bin) {
+        emit_log(log, "Requesting administrator authorization to finish removing Homebrew at $prefix...")
+        let priv_cmd = if prefix == "/opt/homebrew" {
+            "$cmd || true; /bin/rm -rf /opt/homebrew /etc/paths.d/homebrew"
+        } else {
+            "$cmd"
+        }
+        run_privileged_shell(priv_cmd, log)?
+    }
+
+    if is_executable_file(brew_bin) {
+        fail OpError { message: "Homebrew binary still exists at $brew_bin after uninstall." }
+    }
+    emit_log(log, "Homebrew has been completely removed.")
+}
