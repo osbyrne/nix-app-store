@@ -9,94 +9,7 @@ struct ContentView: View {
         detailView
             .frame(minWidth: 720, minHeight: 560)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-            .toolbar {
-                if viewModel.isShowingSettings {
-                    ToolbarItem(placement: .navigation) {
-                        Button {
-                            viewModel.closeSettings()
-                        } label: {
-                            Label("Apps", systemImage: "chevron.left")
-                        }
-                        .help("Back to Apps")
-                    }
-
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Button {
-                            viewModel.refreshLocalState()
-                        } label: {
-                            Label("Re-check", systemImage: "arrow.clockwise")
-                        }
-                        .help("Re-check environment and .dmg handler status")
-                    }
-                } else {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Button {
-                            viewModel.checkForUpdates()
-                        } label: {
-                            let isChecking = viewModel.isActive(targetKey: "check-updates")
-                            if isChecking {
-                                Label("Checking…", systemImage: "arrow.triangle.2.circlepath")
-                            } else {
-                                Label("Check Updates", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                        }
-                        .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
-                        .help(viewModel.lastCheckedTooltip)
-
-                        if viewModel.hasAnyUpdate {
-                            Button {
-                                if viewModel.storeUpdate.action != nil && (viewModel.checkResult?.hasAnyUpdate != true) {
-                                    viewModel.applyStoreUpdate()
-                                } else {
-                                    viewModel.updateAll()
-                                }
-                            } label: {
-                                Label(
-                                    viewModel.updatesCount > 0 ? "Update All (\(viewModel.updatesCount))" : "Update All",
-                                    systemImage: "arrow.down.circle.fill"
-                                )
-                            }
-                            .tint(.accentColor)
-                            .disabled(viewModel.isActive(targetKey: "update-all") || viewModel.isQueued(targetKey: "update-all"))
-                        }
-
-                        Button {
-                            viewModel.refreshLocalState()
-                        } label: {
-                            Label("Refresh", systemImage: "arrow.clockwise")
-                        }
-                        .help("Refresh installed apps")
-                    }
-                }
-
-                if viewModel.showSetupWarningButton {
-                    ToolbarSpacer(.fixed, placement: .primaryAction)
-
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            viewModel.openSetupChecklist()
-                        } label: {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Color.orange)
-                        }
-                        .accessibilityLabel("Setup Checklist")
-                        .help(viewModel.setupChecklistTooltip)
-                    }
-                }
-
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        viewModel.toggleSettings()
-                    } label: {
-                        Image(systemName: viewModel.isShowingSettings ? "gearshape.fill" : "gearshape")
-                            .foregroundStyle(viewModel.isShowingSettings ? Color.accentColor : Color.primary)
-                    }
-                    .accessibilityLabel("Settings")
-                    .help(viewModel.isShowingSettings ? "Close Settings" : "Settings (⌘,)")
-                }
-            }
+            .modifier(StoreToolbarModifier(viewModel: viewModel))
             .overlay(alignment: .bottom) {
                 FloatingActivityPill(viewModel: viewModel)
             }
@@ -110,178 +23,9 @@ struct ContentView: View {
                 handleFileDrop(providers: providers)
             }
             .animation(.easeOut(duration: 0.16), value: isDropTargeted)
-        .sheet(item: $viewModel.pendingInstallRequest) { request in
-            InstallConfirmationSheet(
-                request: request,
-                onConfirm: { viewModel.confirmInstall(request) },
-                onCancel: { viewModel.pendingInstallRequest = nil }
-            )
-        }
-        .sheet(item: $viewModel.pendingDmgInspection) { inspection in
-            DmgInstallSheet(
-                inspection: inspection,
-                onInstall: { strategy in
-                    viewModel.installFromDmg(inspection, strategy: strategy)
-                },
-                onOpenDiskImageMounter: {
-                    viewModel.openDmgInDiskImageMounter(inspection)
-                },
-                onCancel: {
-                    viewModel.pendingDmgInspection = nil
-                }
-            )
-        }
-        .sheet(isPresented: $viewModel.showExternalSourceSheet) {
-            ExternalSourceSheet(viewModel: viewModel)
-        }
-        .alert(
-            "Handle .dmg Files with Nix App Store?",
-            isPresented: $viewModel.showFirstLaunchDmgPrompt
-        ) {
-            Button("Set as Default for .dmg") {
-                viewModel.acceptFirstLaunchDmgPrompt()
-            }
-            Button("Not Now", role: .cancel) {
-                viewModel.dismissFirstLaunchDmgPrompt()
-            }
-        } message: {
-            Text("When you double-click a downloaded .dmg installer, Nix App Store can inspect it and install the app declaratively through Nix. You can still open non-app disk images in DiskImageMounter anytime, or change this in Settings.")
-        }
-        .confirmationDialog(
-            "Move Nix App Store to Nix?",
-            isPresented: $viewModel.showMoveToNixConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Move to Nix") {
-                viewModel.moveSelfToNix()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Nix App Store will install its prebuilt binary via Nix (no local compiling), update your LaunchAgent if enabled, move the standalone app to Trash, and relaunch the Nix-managed copy.")
-        }
-        .confirmationDialog(
-            "Move Homebrew to Nix?",
-            isPresented: $viewModel.showAdoptHomebrewConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Move Homebrew to Nix") {
-                viewModel.adoptHomebrewInNix()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Captures your current Homebrew taps, formulae, and casks into apps.json and enables nix-darwin's declarative `homebrew` module in flake.nix.")
-        }
-        .confirmationDialog(
-            "Delete Homebrew from your Mac?",
-            isPresented: $viewModel.showUninstallHomebrewConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Delete Homebrew", role: .destructive) {
-                viewModel.uninstallHomebrew()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Runs Homebrew's official uninstaller, removes \(viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix), and disables declarative Homebrew in apps.json if enabled.")
-        }
-        .confirmationDialog(
-            "Stop tracking \(viewModel.pendingExternalSourceRemoval?.name ?? "source")?",
-            isPresented: Binding(
-                get: { viewModel.pendingExternalSourceRemoval != nil },
-                set: { if !$0 { viewModel.pendingExternalSourceRemoval = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let source = viewModel.pendingExternalSourceRemoval {
-                Button("Remove External Source", role: .destructive) {
-                    viewModel.removeExternalSource(source)
-                    viewModel.pendingExternalSourceRemoval = nil
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.pendingExternalSourceRemoval = nil
-            }
-        } message: {
-            Text("This only removes the tracking entry. The external Nix installation itself is not modified.")
-        }
-        .confirmationDialog(
-            "Remove \(viewModel.pendingRemovalEntry?.name ?? "app")?",
-            isPresented: Binding(
-                get: { viewModel.pendingRemovalEntry != nil },
-                set: { if !$0 { viewModel.pendingRemovalEntry = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let entry = viewModel.pendingRemovalEntry {
-                Button("Remove \(entry.name)", role: .destructive) {
-                    viewModel.confirmRemove(entry)
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.pendingRemovalEntry = nil
-            }
-        } message: {
-            Text("This removes the app from apps.json and switches your Nix configuration.")
-        }
-        .confirmationDialog(
-            "Move \(viewModel.pendingMoveToApplications?.entry.name ?? "app") to /Applications?",
-            isPresented: Binding(
-                get: { viewModel.pendingMoveToApplications != nil },
-                set: { if !$0 { viewModel.pendingMoveToApplications = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let req = viewModel.pendingMoveToApplications {
-                Button("Move to /Applications") {
-                    viewModel.confirmMoveToApplications(req)
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.pendingMoveToApplications = nil
-            }
-        } message: {
-            Text("Copies the app into /Applications as a normal standalone macOS app and removes it from Nix App Store.")
-        }
-        .confirmationDialog(
-            "Keep standalone \(viewModel.pendingKeepStandalone?.appName ?? "app") and quit Nix for it?",
-            isPresented: Binding(
-                get: { viewModel.pendingKeepStandalone != nil },
-                set: { if !$0 { viewModel.pendingKeepStandalone = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let dup = viewModel.pendingKeepStandalone {
-                Button("Keep \(dup.locationLabel) Copy") {
-                    viewModel.confirmKeepStandalone(dup)
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.pendingKeepStandalone = nil
-            }
-        } message: {
-            Text("Leaves \(viewModel.pendingKeepStandalone?.standalonePath ?? "/Applications") untouched and removes this app from Nix App Store.")
-        }
-        .alert(
-            "Invalid Link",
-            isPresented: Binding(
-                get: { viewModel.deepLinkError != nil },
-                set: { if !$0 { viewModel.deepLinkError = nil } }
-            )
-        ) {
-            Button("OK") { viewModel.deepLinkError = nil }
-        } message: {
-            Text(viewModel.deepLinkError ?? "")
-        }
-        .alert(
-            "Could Not Open Disk Image",
-            isPresented: Binding(
-                get: { viewModel.dmgError != nil },
-                set: { if !$0 { viewModel.dmgError = nil } }
-            )
-        ) {
-            Button("OK") { viewModel.dmgError = nil }
-        } message: {
-            Text(viewModel.dmgError ?? "")
-        }
+            .modifier(StoreSheetsAndAlertsModifier(viewModel: viewModel))
+            .modifier(StoreSystemDialogsModifier(viewModel: viewModel))
+            .modifier(StoreAppActionDialogsModifier(viewModel: viewModel))
     }
 
     @ViewBuilder
@@ -337,5 +81,302 @@ struct ContentView: View {
             }
         }
         return handled
+    }
+}
+
+private struct StoreToolbarModifier: ViewModifier {
+    @ObservedObject var viewModel: StoreViewModel
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if viewModel.isShowingSettings {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        viewModel.closeSettings()
+                    } label: {
+                        Label("Apps", systemImage: "chevron.left")
+                    }
+                    .help("Back to Apps")
+                }
+
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        viewModel.refreshLocalState()
+                    } label: {
+                        Label("Re-check", systemImage: "arrow.clockwise")
+                    }
+                    .help("Re-check environment and .dmg handler status")
+                }
+            } else {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        viewModel.checkForUpdates()
+                    } label: {
+                        let isChecking = viewModel.isActive(targetKey: "check-updates")
+                        Label(
+                            isChecking ? "Checking…" : "Check Updates",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+                    .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+                    .help(viewModel.lastCheckedTooltip)
+
+                    if viewModel.hasAnyUpdate {
+                        Button {
+                            if viewModel.storeUpdate.action != nil && (viewModel.checkResult?.hasAnyUpdate != true) {
+                                viewModel.applyStoreUpdate()
+                            } else {
+                                viewModel.updateAll()
+                            }
+                        } label: {
+                            Label(
+                                viewModel.updatesCount > 0 ? "Update All (\(viewModel.updatesCount))" : "Update All",
+                                systemImage: "arrow.down.circle.fill"
+                            )
+                        }
+                        .tint(.accentColor)
+                        .disabled(viewModel.isActive(targetKey: "update-all") || viewModel.isQueued(targetKey: "update-all"))
+                    }
+
+                    Button {
+                        viewModel.refreshLocalState()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .help("Refresh installed apps")
+                }
+            }
+
+            if viewModel.showSetupWarningButton {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        viewModel.openSetupChecklist()
+                    } label: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.orange)
+                    }
+                    .accessibilityLabel("Setup Checklist")
+                    .help(viewModel.setupChecklistTooltip)
+                }
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    viewModel.toggleSettings()
+                } label: {
+                    Image(systemName: viewModel.isShowingSettings ? "gearshape.fill" : "gearshape")
+                        .foregroundStyle(viewModel.isShowingSettings ? Color.accentColor : Color.primary)
+                }
+                .accessibilityLabel("Settings")
+                .help(viewModel.isShowingSettings ? "Close Settings" : "Settings (⌘,)")
+            }
+        }
+    }
+}
+
+private struct StoreSheetsAndAlertsModifier: ViewModifier {
+    @ObservedObject var viewModel: StoreViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $viewModel.pendingInstallRequest) { request in
+                InstallConfirmationSheet(
+                    request: request,
+                    onConfirm: { viewModel.confirmInstall(request) },
+                    onCancel: { viewModel.pendingInstallRequest = nil }
+                )
+            }
+            .sheet(item: $viewModel.pendingDmgInspection) { inspection in
+                DmgInstallSheet(
+                    inspection: inspection,
+                    onInstall: { strategy in
+                        viewModel.installFromDmg(inspection, strategy: strategy)
+                    },
+                    onOpenDiskImageMounter: {
+                        viewModel.openDmgInDiskImageMounter(inspection)
+                    },
+                    onCancel: {
+                        viewModel.pendingDmgInspection = nil
+                    }
+                )
+            }
+            .sheet(isPresented: $viewModel.showExternalSourceSheet) {
+                ExternalSourceSheet(viewModel: viewModel)
+            }
+            .alert(
+                "Handle .dmg Files with Nix App Store?",
+                isPresented: $viewModel.showFirstLaunchDmgPrompt
+            ) {
+                Button("Set as Default for .dmg") {
+                    viewModel.acceptFirstLaunchDmgPrompt()
+                }
+                Button("Not Now", role: .cancel) {
+                    viewModel.dismissFirstLaunchDmgPrompt()
+                }
+            } message: {
+                Text("When you double-click a downloaded .dmg installer, Nix App Store can inspect it and install the app declaratively through Nix. You can still open non-app disk images in DiskImageMounter anytime, or change this in Settings.")
+            }
+            .alert(
+                "Invalid Link",
+                isPresented: Binding(
+                    get: { viewModel.deepLinkError != nil },
+                    set: { if !$0 { viewModel.deepLinkError = nil } }
+                )
+            ) {
+                Button("OK") { viewModel.deepLinkError = nil }
+            } message: {
+                Text(viewModel.deepLinkError ?? "")
+            }
+            .alert(
+                "Could Not Open Disk Image",
+                isPresented: Binding(
+                    get: { viewModel.dmgError != nil },
+                    set: { if !$0 { viewModel.dmgError = nil } }
+                )
+            ) {
+                Button("OK") { viewModel.dmgError = nil }
+            } message: {
+                Text(viewModel.dmgError ?? "")
+            }
+    }
+}
+
+private struct StoreSystemDialogsModifier: ViewModifier {
+    @ObservedObject var viewModel: StoreViewModel
+
+    func body(content: Content) -> some View {
+        let brewPrefix = viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix
+        content
+            .confirmationDialog(
+                "Move Nix App Store to Nix?",
+                isPresented: $viewModel.showMoveToNixConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Move to Nix") {
+                    viewModel.moveSelfToNix()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Nix App Store will install its prebuilt binary via Nix (no local compiling), update your LaunchAgent if enabled, move the standalone app to Trash, and relaunch the Nix-managed copy.")
+            }
+            .confirmationDialog(
+                "Move Homebrew to Nix?",
+                isPresented: $viewModel.showAdoptHomebrewConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Move Homebrew to Nix") {
+                    viewModel.adoptHomebrewInNix()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Captures your current Homebrew taps, formulae, and casks into apps.json and enables nix-darwin's declarative `homebrew` module in flake.nix.")
+            }
+            .confirmationDialog(
+                "Delete Homebrew from your Mac?",
+                isPresented: $viewModel.showUninstallHomebrewConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Homebrew", role: .destructive) {
+                    viewModel.uninstallHomebrew()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Runs Homebrew's official uninstaller, removes \(brewPrefix), and disables declarative Homebrew in apps.json if enabled.")
+            }
+    }
+}
+
+private struct StoreAppActionDialogsModifier: ViewModifier {
+    @ObservedObject var viewModel: StoreViewModel
+
+    func body(content: Content) -> some View {
+        let extName = viewModel.pendingExternalSourceRemoval?.name ?? "source"
+        let remName = viewModel.pendingRemovalEntry?.name ?? "app"
+        let moveName = viewModel.pendingMoveToApplications?.entry.name ?? "app"
+        let dupName = viewModel.pendingKeepStandalone?.appName ?? "app"
+        let dupPath = viewModel.pendingKeepStandalone?.standalonePath ?? "/Applications"
+
+        content
+            .confirmationDialog(
+                "Stop tracking \(extName)?",
+                isPresented: Binding(
+                    get: { viewModel.pendingExternalSourceRemoval != nil },
+                    set: { if !$0 { viewModel.pendingExternalSourceRemoval = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let source = viewModel.pendingExternalSourceRemoval {
+                    Button("Remove External Source", role: .destructive) {
+                        viewModel.removeExternalSource(source)
+                        viewModel.pendingExternalSourceRemoval = nil
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.pendingExternalSourceRemoval = nil
+                }
+            } message: {
+                Text("This only removes the tracking entry. The external Nix installation itself is not modified.")
+            }
+            .confirmationDialog(
+                "Remove \(remName)?",
+                isPresented: Binding(
+                    get: { viewModel.pendingRemovalEntry != nil },
+                    set: { if !$0 { viewModel.pendingRemovalEntry = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let entry = viewModel.pendingRemovalEntry {
+                    Button("Remove \(entry.name)", role: .destructive) {
+                        viewModel.confirmRemove(entry)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.pendingRemovalEntry = nil
+                }
+            } message: {
+                Text("This removes the app from apps.json and switches your Nix configuration.")
+            }
+            .confirmationDialog(
+                "Move \(moveName) to /Applications?",
+                isPresented: Binding(
+                    get: { viewModel.pendingMoveToApplications != nil },
+                    set: { if !$0 { viewModel.pendingMoveToApplications = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let req = viewModel.pendingMoveToApplications {
+                    Button("Move to /Applications") {
+                        viewModel.confirmMoveToApplications(req)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.pendingMoveToApplications = nil
+                }
+            } message: {
+                Text("Copies the app into /Applications as a normal standalone macOS app and removes it from Nix App Store.")
+            }
+            .confirmationDialog(
+                "Keep standalone \(dupName) and quit Nix for it?",
+                isPresented: Binding(
+                    get: { viewModel.pendingKeepStandalone != nil },
+                    set: { if !$0 { viewModel.pendingKeepStandalone = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let dup = viewModel.pendingKeepStandalone {
+                    Button("Keep \(dup.locationLabel) Copy") {
+                        viewModel.confirmKeepStandalone(dup)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.pendingKeepStandalone = nil
+                }
+            } message: {
+                Text("Leaves \(dupPath) untouched and removes this app from Nix App Store.")
+            }
     }
 }
