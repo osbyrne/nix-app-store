@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -41,6 +41,11 @@ jobs:
 
       - name: Typecheck and build landing page
         run: bun run build
+
+      - name: Verify Cloudflare credentials
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Missing CLOUDFLARE_API_TOKEN secret}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing CLOUDFLARE_ACCOUNT_ID secret or variable}"
 
       - name: Deploy Nix App Store with Alchemy
         run: bunx alchemy deploy --stage prod --yes --adopt --no-input
