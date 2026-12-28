@@ -663,6 +663,8 @@ pub fn check_for_updates(
             } else {
                 ""
             }
+        } else if ascii_lower(pkg.pname) == "nix-app-store" {
+            find_self_flake_input(config)
         } else { "" }
 
         items.push(AppUpdateItem {

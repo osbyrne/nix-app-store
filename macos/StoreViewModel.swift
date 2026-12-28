@@ -157,14 +157,26 @@ final class StoreViewModel: ObservableObject {
 
     var isBusy: Bool { phase.isBusy || !activeOperations.isEmpty }
 
+    var selfNixUpdateItem: AppUpdateItem? {
+        checkResult?.items.first {
+            $0.pname.lowercased() == "nix-app-store" && $0.hasUpdate
+        }
+    }
+
+    var hasSelfStoreUpdate: Bool {
+        storeUpdate.hasPendingGithubUpdate || selfNixUpdateItem != nil
+    }
+
     var updatesCount: Int {
         let pkgUpdates = checkResult?.totalUpdateCount ?? 0
-        let selfUpdateCount = storeUpdate.action != nil ? 1 : 0
-        return pkgUpdates + selfUpdateCount
+        // Nix self-updates are already counted inside `checkResult.totalUpdateCount`;
+        // only GitHub self-updates live outside `checkResult`.
+        let githubSelfUpdateCount = storeUpdate.hasPendingGithubUpdate ? 1 : 0
+        return pkgUpdates + githubSelfUpdateCount
     }
 
     var hasAnyUpdate: Bool {
-        (checkResult?.hasAnyUpdate ?? false) || storeUpdate.action != nil
+        (checkResult?.hasAnyUpdate ?? false) || storeUpdate.hasPendingGithubUpdate
     }
 
     var formattedLogs: String {
@@ -1548,7 +1560,7 @@ final class StoreViewModel: ObservableObject {
                 } else if reply.channel == "nix" {
                     if reply.managed == true, let inp = reply.input, !inp.isEmpty {
                         storeUpdate.action = .updateInput(input: inp)
-                        storeUpdate.message = "v\(cur) · Update via Nix (\(inp))"
+                        storeUpdate.message = "v\(cur) · Flake input: \(inp)"
                     } else {
                         storeUpdate.action = nil
                         storeUpdate.message = "v\(cur) · Managed by Nix"

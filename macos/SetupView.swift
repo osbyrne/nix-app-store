@@ -211,7 +211,7 @@ struct SettingsView: View {
                 isComplete: viewModel.isNixManagedSelf
             ) {
                 HStack(spacing: 8) {
-                    if let action = viewModel.storeUpdate.action {
+                    if viewModel.hasSelfStoreUpdate, let action = viewModel.storeUpdate.action {
                         let label: String = {
                             switch action {
                             case .restart: return "Update & Restart"
@@ -223,11 +223,18 @@ struct SettingsView: View {
                         }
                         .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                     } else {
-                        Button(viewModel.storeUpdate.checking ? "Checking…" : "Check Update") {
-                            viewModel.checkStoreUpdate()
+                        let isCheckingSelf = viewModel.storeUpdate.channel == "nix"
+                            ? (viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+                            : viewModel.storeUpdate.checking
+                        Button(isCheckingSelf ? "Checking…" : "Check Update") {
+                            if viewModel.storeUpdate.channel == "nix" {
+                                viewModel.checkForUpdates()
+                            } else {
+                                viewModel.checkStoreUpdate()
+                            }
                         }
                         .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
-                        .disabled(viewModel.storeUpdate.checking)
+                        .disabled(isCheckingSelf)
                     }
 
                     if !viewModel.isNixManagedSelf && !viewModel.selfBundlePath.isEmpty && viewModel.envStatus.nixInstalled {
@@ -265,7 +272,12 @@ struct SettingsView: View {
     }
 
     private var selfInstallSubtitle: String {
-        let verNote = viewModel.storeUpdate.message
+        let verNote: String = {
+            if let selfNix = viewModel.selfNixUpdateItem {
+                return "\(selfNix.currentVersion) → \(selfNix.availableVersion) available"
+            }
+            return viewModel.storeUpdate.message
+        }()
         if viewModel.isNixManagedSelf {
             return "Managed by Nix (/nix/store) · \(verNote)"
         }

@@ -120,6 +120,36 @@ pub fn parse_store_update_json(json_str: str) -> StoreSelfUpdateInfo fails { OpE
     fail OpError { message: "Unsupported update channel: $ch" }
 }
 
+pub fn find_self_flake_input(config: AppConfig) -> str needs { std.sys.Fs } {
+    let lock_text = try { std.sys.Fs.read_text(config_lock_file(config))? } catch {
+        std.sys.IoError { .. } => return ""
+        std.Malformed { .. } => return ""
+    }
+    if lock_text.is_empty() { return "" }
+    let root = std.json.Value.parse(lock_text) ?? std.json.Value.Null
+    let nodes = jget(root, "nodes")
+    let root_node = jget(nodes, "root")
+    let root_inputs = jget(root_node, "inputs")
+    if root_inputs is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let inp_name = keys.get(i)
+            let node_ref = match values.get(i) {
+                .Str { value } => value.clone()
+                _ => ""
+            }
+            if node_ref.is_empty() { continue }
+            let node = jget(nodes, node_ref)
+            let orig = jget(node, "original")
+            let owner = ascii_lower(jstr(orig, "owner"))
+            let repo = ascii_lower(jstr(orig, "repo"))
+            if owner == "osbyrne" && repo == "nix-app-store" {
+                return inp_name.clone()
+            }
+        }
+    }
+    ""
+}
+
 pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateInfo needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let ver = app_version()
     let self_exe = try { std.sys.Process.self_path()? } catch { _ => "" }
@@ -133,38 +163,15 @@ pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateI
             checked: true
         }
     }
-    let lock_text = try { std.sys.Fs.read_text(config_lock_file(config))? } catch {
-        std.sys.IoError { .. } => ""
-        std.Malformed { .. } => ""
-    }
-    if !lock_text.is_empty() {
-        let root = std.json.Value.parse(lock_text) ?? std.json.Value.Null
-        let nodes = jget(root, "nodes")
-        let root_node = jget(nodes, "root")
-        let root_inputs = jget(root_node, "inputs")
-        if root_inputs is .Object { keys, values } {
-            for i in 0..keys.len() {
-                let inp_name = keys.get(i)
-                let node_ref = match values.get(i) {
-                    .Str { value } => value.clone()
-                    _ => ""
-                }
-                if node_ref.is_empty() { continue }
-                let node = jget(nodes, node_ref)
-                let orig = jget(node, "original")
-                let owner = ascii_lower(jstr(orig, "owner"))
-                let repo = ascii_lower(jstr(orig, "repo"))
-                if owner == "osbyrne" && repo == "nix-app-store" {
-                    return StoreSelfUpdateInfo {
-                        channel: .Nix
-                        current: ver.clone()
-                        action: .UpdateInput { input: inp_name.clone() }
-                        message: "$ver · Managed by Nix ($inp_name)"
-                        checking: false
-                        checked: true
-                    }
-                }
-            }
+    let inp_name = find_self_flake_input(config)
+    if !inp_name.is_empty() {
+        return StoreSelfUpdateInfo {
+            channel: .Nix
+            current: ver.clone()
+            action: .UpdateInput { input: inp_name.clone() }
+            message: "$ver · Managed by Nix ($inp_name)"
+            checking: false
+            checked: true
         }
     }
     StoreSelfUpdateInfo {

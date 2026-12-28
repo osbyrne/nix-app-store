@@ -368,6 +368,16 @@ struct StoreSelfUpdateState: Equatable {
     var message: String = "Check for app updates"
     var checking: Bool = false
     var checked: Bool = false
+
+    /// True only when the GitHub updater confirmed a newer release is ready to install.
+    /// For Nix-managed installs, `.updateInput` only identifies the owning flake input;
+    /// whether an update actually exists is determined by `CheckResult`.
+    var hasPendingGithubUpdate: Bool {
+        if case .restart(let version) = action, !version.isEmpty {
+            return true
+        }
+        return false
+    }
 }
 
 struct CoreStatePayload: Codable {

@@ -123,7 +123,7 @@ private struct StoreToolbarModifier: ViewModifier {
 
                     if viewModel.hasAnyUpdate {
                         Button {
-                            if viewModel.storeUpdate.action != nil && (viewModel.checkResult?.hasAnyUpdate != true) {
+                            if viewModel.storeUpdate.hasPendingGithubUpdate && (viewModel.checkResult?.hasAnyUpdate != true) {
                                 viewModel.applyStoreUpdate()
                             } else {
                                 viewModel.updateAll()

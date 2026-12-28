@@ -409,9 +409,16 @@ struct AppsView: View {
     }
 
     private var hasSelfStoreUpdateCard: Bool {
-        guard viewModel.storeUpdate.action != nil else { return false }
+        guard viewModel.hasSelfStoreUpdate else { return false }
         // Don't double-show if Nix App Store is already in updatableManifestEntries
-        return !updatableManifestEntries.contains(where: { isSelfAppEntry($0, bundle: nil) })
+        // or updatableNonManifestItems.
+        if updatableManifestEntries.contains(where: { isSelfAppEntry($0, bundle: nil) }) {
+            return false
+        }
+        if updatableNonManifestItems.contains(where: { $0.pname.lowercased() == "nix-app-store" }) {
+            return false
+        }
+        return true
     }
 
     private var hasUpdatesSection: Bool {
@@ -1142,10 +1149,17 @@ struct AppsView: View {
                         triggerEntryUpdate(entry, isSelf: isSelf)
                     }
                 } else if isSelf {
+                    let isCheckingSelf = viewModel.storeUpdate.channel == "nix"
+                        ? (viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+                        : viewModel.storeUpdate.checking
                     Button {
-                        viewModel.checkStoreUpdate()
+                        if viewModel.storeUpdate.channel == "nix" {
+                            viewModel.checkForUpdates()
+                        } else {
+                            viewModel.checkStoreUpdate()
+                        }
                     } label: {
-                        if viewModel.storeUpdate.checking {
+                        if isCheckingSelf {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.mini)
                                 Text("Checking…")
@@ -1155,7 +1169,7 @@ struct AppsView: View {
                         }
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
-                    .disabled(viewModel.storeUpdate.checking)
+                    .disabled(isCheckingSelf)
                 } else if let bundle {
                     Button("Open") {
                         viewModel.openApp(at: bundle)
@@ -1684,7 +1698,7 @@ struct AppsView: View {
     private func entryHasUpdate(_ entry: StoreAppEntry) -> Bool {
         let matched = viewModel.checkResult?.items.first { $0.manifestEntryID == entry.id }
         if matched?.hasUpdate == true { return true }
-        if isSelfAppEntry(entry, bundle: nil) && viewModel.storeUpdate.action != nil { return true }
+        if isSelfAppEntry(entry, bundle: nil) && viewModel.hasSelfStoreUpdate { return true }
         return false
     }
 
