@@ -913,6 +913,7 @@ final class StoreViewModel: ObservableObject {
                 self.scheduleAutoDismissIfIdle()
             }
 
+            var pendingRestart: ManagedRelaunch?
             while !self.queuedOperations.isEmpty {
                 let next = self.queuedOperations.removeFirst()
 
@@ -949,10 +950,36 @@ final class StoreViewModel: ObservableObject {
                     await self.executeMigrateHomebrewBatch(batchPkgs)
                 } else {
                     self.activeOperations = [next]
+                    let running: [ManagedRelaunch]
+                    switch next.kind {
+                    case .updateAll, .updateInput, .updateGithub:
+                        running = ManagedRelaunch.capture()
+                    default:
+                        running = []
+                    }
                     await self.executeSingleOperation(next)
+                    if case .succeeded = self.phase {
+                        for app in running where app.changed {
+                            if app.running.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+                                pendingRestart = app
+                            } else {
+                                await app.restart(log: self.appendLog)
+                            }
+                        }
+                    }
                 }
 
                 self.activeOperations = []
+            }
+
+            if let pendingRestart, pendingRestart.changed {
+                do {
+                    try pendingRestart.scheduleStoreRestart()
+                    self.shutdownWorkers()
+                    NSApp.terminate(nil)
+                } catch {
+                    self.appendLog("Reopen Nix App Store manually. \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -1308,7 +1335,7 @@ final class StoreViewModel: ObservableObject {
                 await refreshLocalStateAsync()
                 if isStore {
                     storeUpdate.action = nil
-                    storeUpdate.message = "Nix configuration applied. Reopen the store from Nix Apps."
+                    storeUpdate.message = "Nix configuration applied."
                 }
                 phase = .succeeded(msg)
             } catch {
