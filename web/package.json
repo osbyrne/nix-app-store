@@ -15,19 +15,19 @@
   },
   "dependencies": {
     "@stylexjs/stylex": "^0.19.2",
-    "effect": "^4.2.1"
+    "effect": "^4.2.2"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@alchemy.run/github": "2.0.0-beta.88",
-    "@babel/core": "^7.28.0",
-    "@effect/platform-bun": "~4.2.0",
-    "@effect/platform-node": "~4.2.0",
+    "@babel/core": "^8.1.9",
+    "@effect/platform-bun": "~4.2.2",
+    "@effect/platform-node": "~4.2.2",
     "@stylexjs/babel-plugin": "^0.19.2",
     "@types/babel__core": "^7.20.5",
     "@types/bun": "^1.5.0",
     "alchemy": "2.0.0-beta.88",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "packageManager": "bun@1.4.5"
 }
