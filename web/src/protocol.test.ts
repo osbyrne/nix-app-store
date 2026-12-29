@@ -121,6 +121,20 @@ describe("EffectUI SSR", () => {
     expect(rendered.html).toContain("GitHub release");
   });
 
+  it("serves native screenshots matching the visitor's appearance", async () => {
+    const { html } = await Effect.runPromise(
+      HtmlServer.renderToHtml(App, { initialRoute: "home" }, { static: true }),
+    );
+    expect(html).toContain("<picture");
+    expect(html).toContain('media="(prefers-color-scheme: dark)"');
+    expect(html).toContain('srcset="/store-dark.webp"');
+    expect(html).toContain('src="/store-light.webp"');
+    for (const theme of ["light", "dark"]) {
+      const file = Bun.file(`public/store-${theme}.webp`);
+      expect(await file.slice(8, 12).text()).toBe("WEBP");
+    }
+  });
+
   it("renders the /demo page with a silent video placeholder and /publish CTA", async () => {
     const rendered = await Effect.runPromise(
       HtmlServer.renderToHtml(App, { initialRoute: "demo" }, { static: true }),

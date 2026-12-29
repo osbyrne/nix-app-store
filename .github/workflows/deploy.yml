@@ -13,7 +13,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  screenshots:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install WebP encoder
+        run: command -v cwebp || brew install webp
+      - name: Capture the SwiftUI window
+        run: ./scripts/capture-website.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: store-screenshots
+          path: web/public/store-*.webp
+          if-no-files-found: error
+          retention-days: 1
+
   deploy:
+    needs: screenshots
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -27,6 +44,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: store-screenshots
+          path: web/public
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2

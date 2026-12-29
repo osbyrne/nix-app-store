@@ -2,27 +2,19 @@ import { Effect, Schema } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
-  CATEGORIES,
   CLANKER_INSTALL_PROMPT,
-  CURATED_APPS,
   DARWIN_MODULE_SNIPPET,
   DEFAULT_DMG_DOWNLOAD_URL,
   FAQ_ITEMS,
   FEATURES,
-  INITIAL_INSTALLED,
-  INITIAL_UPDATES,
   LATEST_RELEASE_API_URL,
   NIX_BUILD_CMD,
   NIX_RUN_CMD,
   REPO_URL,
-  SETUP_CHECKS,
   buildHtmlSnippet,
   buildMarkdownSnippet,
   buildProtocolUrl,
   extractLatestDmgRelease,
-  formatAppsJson,
-  type AppCategory,
-  type CatalogApp,
   protocolModes,
   protocolOptions,
   type ProtocolMode,
@@ -48,19 +40,6 @@ import {
 } from "./routes";
 import { marker, styles, sx } from "./sx";
 
-const SidebarTabSchema = Schema.Literals(["discover", "installed", "updates", "setup"]);
-type SidebarTab = typeof SidebarTabSchema.Type;
-
-const CategorySchema = Schema.Literals([
-  "All",
-  "Productivity",
-  "Developer",
-  "Browsers",
-  "Communication",
-  "Media",
-  "Utilities",
-]);
-
 const ProtocolModeSchema = Schema.Literals(protocolModes);
 const SnippetFormatSchema = Schema.Literals(["html", "markdown"]);
 
@@ -70,13 +49,6 @@ const Props = Schema.Struct({
 
 const Model = Schema.Struct({
   currentRoute: RouteSchema,
-  activeTab: SidebarTabSchema,
-  searchQuery: Schema.String,
-  selectedCategory: CategorySchema,
-  installedAttrs: Schema.Array(Schema.String),
-  pendingInstallAttr: Schema.NullOr(Schema.String),
-  updatesRemaining: Schema.Array(Schema.String),
-  activityMessage: Schema.String,
   copiedKey: Schema.NullOr(Schema.String),
   protocolMode: ProtocolModeSchema,
   protocolTarget: Schema.String,
@@ -91,15 +63,6 @@ type AppModel = typeof Model.Type;
 const Message = UiSchema.TaggedEnum({
   NavigatedToRoute: { route: RouteSchema },
   SyncedRouteFromHistory: { route: RouteSchema },
-  SelectedTab: { tab: SidebarTabSchema },
-  UpdatedSearch: { value: Schema.String },
-  SelectedCategory: { category: CategorySchema },
-  PromptedInstall: { attr: Schema.String },
-  CanceledInstall: {},
-  ConfirmedInstall: {},
-  OpenedApp: { name: Schema.String },
-  RemovedApp: { attr: Schema.String, name: Schema.String },
-  UpdatedAllApps: {},
   RequestedCopy: { key: Schema.String, text: Schema.String },
   SucceededCopy: { key: Schema.String },
   FailedCopy: {},
@@ -236,277 +199,6 @@ function isPrimaryNavClick(e: {
   return e.button === 0 && !e.meta && !e.ctrl && !e.shift && !e.alt;
 }
 
-function filterApps(category: AppCategory, query: string): ReadonlyArray<CatalogApp> {
-  const q = query.trim().toLowerCase();
-  return CURATED_APPS.filter((app) => {
-    if (category !== "All" && app.category !== category) return false;
-    if (q.length === 0) return true;
-    return (
-      app.name.toLowerCase().includes(q) ||
-      app.attr.toLowerCase().includes(q) ||
-      app.summary.toLowerCase().includes(q)
-    );
-  });
-}
-
-function renderSidebar(h: Html.H<AppMessage>, model: AppModel) {
-  const tabs: ReadonlyArray<{
-    readonly id: SidebarTab;
-    readonly label: string;
-    readonly count: number | null;
-    readonly accent: boolean;
-  }> = [
-    { id: "discover", label: "Discover", count: null, accent: false },
-    { id: "installed", label: "Installed", count: model.installedAttrs.length, accent: false },
-    { id: "updates", label: "Updates", count: model.updatesRemaining.length, accent: true },
-    { id: "setup", label: "Setup", count: null, accent: false },
-  ];
-
-  return h.aside.class(sx(styles.sidebar)).children(
-    ...tabs.map((tab) => {
-      const isActive = model.activeTab === tab.id;
-      return h.button
-        .attr("type", "button")
-        .class(sx(styles.sidebarBtn, isActive && styles.sidebarBtnActive))
-        .on("click", Message.SelectedTab({ tab: tab.id }))
-        .children(
-          h.span.class(sx(styles.sidebarLabel)).children(tab.label),
-          tab.count !== null && tab.count > 0
-            ? h.span
-                .class(
-                  sx(
-                    styles.sidebarCount,
-                    tab.accent && !isActive && styles.sidebarCountAccent,
-                    isActive && styles.sidebarCountOnActive,
-                  ),
-                )
-                .children(String(tab.count))
-            : "",
-        );
-    }),
-  );
-}
-
-function renderDiscoverPane(h: Html.H<AppMessage>, model: AppModel) {
-  const visibleApps = filterApps(model.selectedCategory, model.searchQuery).slice(0, 6);
-  const installedSet = new Set(model.installedAttrs);
-
-  return h.div.class(sx(styles.pane)).children(
-    h.div.class(sx(styles.paneHeader)).children(
-      h.div.children(
-        h.h2.class(sx(styles.paneHeading)).children("Discover"),
-        h.p
-          .class(sx(styles.paneSub))
-          .children("Declarative macOS apps powered by Determinate Nix and nix-darwin."),
-      ),
-    ),
-    h.input
-      .attr("type", "search")
-      .attr("aria-label", "Filter featured macOS apps")
-      .attr("placeholder", "Filter curated apps (e.g. raycast, ghostty, zed)...")
-      .class(sx(styles.searchInput))
-      .value(model.searchQuery)
-      .on("input", ({ value }) => Message.UpdatedSearch({ value })),
-    h.div.class(sx(styles.pillRow)).children(
-      ...CATEGORIES.map((category) =>
-        h.button
-          .attr("type", "button")
-          .class(sx(styles.catPill, model.selectedCategory === category && styles.catPillActive))
-          .on("click", Message.SelectedCategory({ category }))
-          .children(category),
-      ),
-    ),
-    visibleApps.length === 0
-      ? h.div
-          .class(sx(styles.listRow))
-          .children(
-            h.span.children(
-              `No curated apps match "${model.searchQuery}". In the native app, press Return to search all of nixpkgs.`,
-            ),
-          )
-      : h.div.class(sx(styles.appGrid)).children(
-          ...visibleApps.map((app) => {
-            const isInstalled = installedSet.has(app.attr);
-            return h.article.class(sx(styles.appCard)).children(
-              h.span.class(sx(styles.appIconBox)).attr("aria-hidden", "true").children(app.monogram),
-              h.div.class(sx(styles.appCardContent)).children(
-                h.span.class(sx(styles.appCardName)).children(app.name),
-                h.p.class(sx(styles.appCardSummary)).children(app.summary),
-                h.div.class(sx(styles.appCardFoot)).children(
-                  h.code.class(sx(styles.attrChip)).children(app.attr),
-                  isInstalled
-                    ? h.button
-                        .attr("type", "button")
-                        .class(sx(styles.openBtn))
-                        .on("click", Message.OpenedApp({ name: app.name }))
-                        .children("Open")
-                    : h.button
-                        .attr("type", "button")
-                        .class(sx(styles.getBtn))
-                        .on("click", Message.PromptedInstall({ attr: app.attr }))
-                        .children("Get"),
-                ),
-              ),
-            );
-          }),
-        ),
-  );
-}
-
-function renderInstalledPane(h: Html.H<AppMessage>, model: AppModel) {
-  const installedApps = CURATED_APPS.filter((a) => model.installedAttrs.includes(a.attr));
-
-  return h.div.class(sx(styles.pane)).children(
-    h.div.class(sx(styles.paneHeader)).children(
-      h.div.children(
-        h.h2.class(sx(styles.paneHeading)).children("Installed"),
-        h.p
-          .class(sx(styles.paneSub))
-          .children("Managed declaratively in ~/.config/nix-app-store/apps.json."),
-      ),
-    ),
-    h.div.class(sx(styles.listStack)).children(
-      ...installedApps.map((app) =>
-        h.div.class(sx(styles.listRow)).children(
-          h.div.class(sx(styles.listRowLeft)).children(
-            h.span.class(sx(styles.appIconBox)).attr("aria-hidden", "true").children(app.monogram),
-            h.div.class(sx(styles.listRowText)).children(
-              h.div.class(sx(styles.appCardName)).children(app.name),
-              h.code.class(sx(styles.attrChip)).children(`nixpkgs#${app.attr}`),
-            ),
-          ),
-          h.div.class(sx(styles.sheetActions)).children(
-            h.button
-              .attr("type", "button")
-              .class(sx(styles.openBtn))
-              .on("click", Message.OpenedApp({ name: app.name }))
-              .children("Open"),
-            h.button
-              .attr("type", "button")
-              .class(sx(styles.removeBtn))
-              .on("click", Message.RemovedApp({ attr: app.attr, name: app.name }))
-              .children("Remove"),
-          ),
-        ),
-      ),
-    ),
-    h.pre.class(sx(styles.manifestBox)).children(h.code(formatAppsJson(model.installedAttrs))),
-  );
-}
-
-function renderUpdatesPane(h: Html.H<AppMessage>, model: AppModel) {
-  const pending = INITIAL_UPDATES.filter((u) => model.updatesRemaining.includes(u.attr));
-
-  return h.div.class(sx(styles.pane)).children(
-    h.div.class(sx(styles.paneHeader)).children(
-      h.div.children(
-        h.h2.class(sx(styles.paneHeading)).children("Updates"),
-        h.p
-          .class(sx(styles.paneSub))
-          .children("Checked in an isolated temp flake without touching your flake.lock."),
-      ),
-      pending.length > 0
-        ? h.button
-            .attr("type", "button")
-            .class(sx(styles.sheetConfirm))
-            .on("click", Message.UpdatedAllApps())
-            .children(`Update All (${pending.length})`)
-        : h.span.class(sx(styles.statusGood)).children("All apps up to date"),
-    ),
-    pending.length === 0
-      ? h.div
-          .class(sx(styles.listRow))
-          .children(
-            h.span.children("Your flake.lock and installed macOS apps are completely up to date."),
-          )
-      : h.div.class(sx(styles.listStack)).children(
-          ...pending.map((u) =>
-            h.div.class(sx(styles.listRow)).children(
-              h.div.class(sx(styles.listRowText)).children(
-                h.div.class(sx(styles.appCardName)).children(u.name),
-                h.code.class(sx(styles.attrChip)).children(`nixpkgs#${u.attr}`),
-              ),
-              h.span.class(sx(styles.versionDelta)).children(`${u.from} -> ${u.to}`),
-            ),
-          ),
-        ),
-  );
-}
-
-function renderSetupPane(h: Html.H<AppMessage>) {
-  return h.div.class(sx(styles.pane)).children(
-    h.div.class(sx(styles.paneHeader)).children(
-      h.div.children(
-        h.h2.class(sx(styles.paneHeading)).children("Environment Setup"),
-        h.p
-          .class(sx(styles.paneSub))
-          .children("One-time bootstrap for Determinate Nix and nix-darwin."),
-      ),
-    ),
-    h.div.class(sx(styles.listStack)).children(
-      ...SETUP_CHECKS.map((step) =>
-        h.div.class(sx(styles.listRow)).children(
-          h.div.class(sx(styles.listRowText)).children(
-            h.div.class(sx(styles.appCardName)).children(step.title),
-            h.p.class(sx(styles.paneSub)).children(step.detail),
-          ),
-          h.span.class(sx(styles.statusGood)).children(step.status),
-        ),
-      ),
-    ),
-  );
-}
-
-function renderInstallSheet(h: Html.H<AppMessage>, attr: string) {
-  const app = CURATED_APPS.find((c) => c.attr === attr);
-  if (!app) return "";
-
-  return h.div
-    .class(sx(styles.sheetBackdrop))
-    .attr("role", "dialog")
-    .attr("aria-modal", "true")
-    .attr("aria-label", `Install ${app.name}`)
-    .children(
-      h.div.class(sx(styles.sheetCard)).children(
-        h.div.children(
-          h.h3.class(sx(styles.sheetTitle)).children(`Install ${app.name}?`),
-          h.p.class(sx(styles.sheetMeta)).children("Official nixpkgs Package"),
-        ),
-        h.p.class(sx(styles.paneSub)).children(app.summary),
-        h.div.class(sx(styles.sheetDetails)).children(
-          h.div(`Target: nixpkgs#${app.attr}`),
-          h.div(`Manifest: ~/.config/nix-app-store/apps.json`),
-          h.div(`Switch: darwin-rebuild switch --flake ~/.config/nix-app-store`),
-        ),
-        h.div.class(sx(styles.sheetActions)).children(
-          h.button
-            .attr("type", "button")
-            .class(sx(styles.sheetCancel))
-            .on("click", Message.CanceledInstall())
-            .children("Cancel"),
-          h.button
-            .attr("type", "button")
-            .class(sx(styles.sheetConfirm))
-            .on("click", Message.ConfirmedInstall())
-            .children("Install with Nix App Store"),
-        ),
-      ),
-    );
-}
-
-function renderActivePane(h: Html.H<AppMessage>, model: AppModel) {
-  switch (model.activeTab) {
-    case "discover":
-      return renderDiscoverPane(h, model);
-    case "installed":
-      return renderInstalledPane(h, model);
-    case "updates":
-      return renderUpdatesPane(h, model);
-    case "setup":
-      return renderSetupPane(h);
-  }
-}
-
 function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
   const protocolUrl = buildProtocolUrl(
     model.protocolMode,
@@ -579,34 +271,18 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
       ),
     ),
 
-    /* Interactive macOS App Window */
-    h.section
-      .class(sx(styles.window))
-      .attr("aria-label", "Interactive Nix App Store preview")
-      .children(
-        h.div.class(sx(styles.windowBar)).children(
-          h.div.class(sx(styles.windowBarLeft)).children(
-            h.i.class(sx(styles.lights)).attr("aria-hidden", "true"),
-            h.span.class(sx(styles.windowTitle)).children("Nix App Store"),
-          ),
-          h.span
-            .class(sx(styles.windowFlakeBadge))
-            .children("~/.config/nix-app-store/apps.json"),
-        ),
-        h.div.class(sx(styles.windowWorkspace)).children(
-          renderSidebar(h, model),
-          renderActivePane(h, model),
-        ),
-        h.div.class(sx(styles.activityBar)).children(
-          h.span.class(sx(styles.activityLeft)).children(
-            h.span.class(sx(styles.statusDot)).attr("aria-hidden", "true"),
-            model.activityMessage,
-          ),
-          h.span
-            .class(sx(styles.activityCount))
-            .children(`${model.installedAttrs.length} installed`),
-        ),
-      ),
+    h.picture.class(sx(styles.window)).children(
+      h.source.attrs({
+        media: "(prefers-color-scheme: dark)",
+        srcset: "/store-dark.webp",
+      }),
+      h.img.class(sx(styles.windowImage)).attrs({
+        src: "/store-light.webp",
+        alt: "Nix App Store on macOS showing the search field and installed apps",
+        width: "1960",
+        height: "1360",
+      }),
+    ),
 
     /* Features */
     h.section.id("features").class(sx(styles.section)).children(
@@ -877,13 +553,6 @@ export const App = Html.component({
   init: ($) =>
     $.set({
       currentRoute: $.props.initialRoute,
-      activeTab: "discover" as SidebarTab,
-      searchQuery: "",
-      selectedCategory: "All" as AppCategory,
-      installedAttrs: [...INITIAL_INSTALLED],
-      pendingInstallAttr: null,
-      updatesRemaining: INITIAL_UPDATES.map((u) => u.attr),
-      activityMessage: "Ready (~/.config/nix-app-store#mac)",
       copiedKey: null,
       protocolMode: "flake" as ProtocolMode,
       protocolTarget: "github:osbyrne/MacUp",
@@ -900,38 +569,6 @@ export const App = Html.component({
       }).run(PushBrowserRoute.make({ route })),
     SyncedRouteFromHistory: ($, { route }) =>
       $.evolve({ currentRoute: () => route }).run(SyncDocumentTitle.make({ route })),
-    SelectedTab: ($, { tab }) => $.evolve({ activeTab: () => tab }),
-    UpdatedSearch: ($, { value }) => $.evolve({ searchQuery: () => value }),
-    SelectedCategory: ($, { category }) => $.evolve({ selectedCategory: () => category }),
-    PromptedInstall: ($, { attr }) => $.evolve({ pendingInstallAttr: () => attr }),
-    CanceledInstall: ($) => $.evolve({ pendingInstallAttr: () => null }),
-    ConfirmedInstall: ($) => {
-      const attr = $.model.pendingInstallAttr;
-      if (!attr) return $.model;
-      const app = CURATED_APPS.find((a) => a.attr === attr);
-      const nextInstalled = $.model.installedAttrs.includes(attr)
-        ? $.model.installedAttrs
-        : [...$.model.installedAttrs, attr];
-      return $.evolve({
-        pendingInstallAttr: () => null,
-        installedAttrs: () => nextInstalled,
-        activityMessage: () => `Installed ${app?.name ?? attr} via darwin-rebuild switch`,
-      });
-    },
-    OpenedApp: ($, { name }) =>
-      $.evolve({ activityMessage: () => `Launched ${name}.app` }),
-    RemovedApp: ($, { attr, name }) =>
-      $.evolve({
-        installedAttrs: (list) => list.filter((item) => item !== attr),
-        activityMessage: () => `Removed ${name} from apps.json and switched nix-darwin`,
-      }),
-    UpdatedAllApps: ($) => {
-      const count = $.model.updatesRemaining.length;
-      return $.evolve({
-        updatesRemaining: () => [],
-        activityMessage: () => `Updated ${count} package${count === 1 ? "" : "s"} in flake.lock`,
-      });
-    },
     RequestedCopy: ($, { key, text }) => $.run(CopyText.make({ key, text })),
     SucceededCopy: ($, { key }) =>
       $.evolve({ copiedKey: () => key }).run(ResetCopied.make({ key })),
@@ -1035,7 +672,6 @@ export const App = Html.component({
 
       mainContent,
 
-      model.pendingInstallAttr ? renderInstallSheet(h, model.pendingInstallAttr) : "",
 
       /* Footer */
       h.footer.class(sx(styles.footer)).children(

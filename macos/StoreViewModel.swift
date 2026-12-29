@@ -71,6 +71,9 @@ final class StoreViewModel: ObservableObject {
     private static let promptedDmgDefaultsKey = "hasPromptedForDefaultDmgHandler"
 
     init() {
+        #if WEBSITE_CAPTURE
+        configureWebsitePreview()
+        #else
         core.setLogHandler { [weak self] line in
             Task { @MainActor in
                 self?.appendLog(line)
@@ -84,6 +87,7 @@ final class StoreViewModel: ObservableObject {
         Task {
             await bootstrap()
         }
+        #endif
     }
 
     func shutdownWorkers() {

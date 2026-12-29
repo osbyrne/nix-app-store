@@ -292,6 +292,6 @@ export const LLMS_TXT = `# Nix App Store
 - [Publish & Embed Guide (Markdown)](https://nixappstore.osbyrne.workers.dev/publish.md): Complete developer and LLM-readable guide to packaging macOS apps as Nix flakes and adding an "Install with Nix App Store" button and nix-app-store:// protocol link.
 - [Publish & Embed Guide (HTML)](https://nixappstore.osbyrne.workers.dev/publish): Interactive web tutorial with live nix-app-store:// link generator, validation rules, and copyable HTML/React/Markdown snippets.
 - [Demo](https://nixappstore.osbyrne.workers.dev/demo): Silent video demo of installing a macOS app with Nix App Store.
-- [Landing Page](https://nixappstore.osbyrne.workers.dev/): Overview, macOS DMG download, interactive app preview, and nix-darwin dotfiles module instructions.
+- [Landing Page](https://nixappstore.osbyrne.workers.dev/): Overview, macOS DMG download, native app screenshots, and nix-darwin dotfiles module instructions.
 - [GitHub Repository](https://github.com/osbyrne/nix-app-store): Blood macOS application source, blood/url_scheme.blood protocol parser, and flake.nix.
 `;

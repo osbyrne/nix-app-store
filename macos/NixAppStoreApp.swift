@@ -22,6 +22,9 @@ struct NixAppStoreApp: App {
                     appDelegate.bind(viewModel: viewModel)
                 }
         }
+        #if WEBSITE_CAPTURE
+        .defaultLaunchBehavior(.presented)
+        #endif
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 980, height: 680)
@@ -107,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        #if WEBSITE_CAPTURE
+        Task { @MainActor in await captureWebsitePreview() }
+        #else
         NotificationManager.shared.configure()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -135,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             _ = await NotificationManager.shared.requestAuthorizationIfNeeded()
         }
+        #endif
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

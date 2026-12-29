@@ -32,6 +32,9 @@ final class AppIconStore {
     }
 
     func bundleIcon(forPath path: String) -> NSImage {
+        #if WEBSITE_CAPTURE
+        if let icon = NSImage(contentsOfFile: path) { return icon }
+        #endif
         let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         let key = resolved as NSString
         if let hit = bundleIconCache.object(forKey: key) {
