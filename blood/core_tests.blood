@@ -749,6 +749,258 @@ test "homebrew formula parsing, nixpkgs mapping, and declarative homebrew flake 
     assert flake.contains("manifestHomebrew.casks")
 }
 
+test "flake.lock diff extracts direct, transitive, added, removed, and renumbered inputs" {
+    let orig_lock = "{
+      \"nodes\": {
+        \"root\": {
+          \"inputs\": {
+            \"nixpkgs\": \"nixpkgs_5\",
+            \"nix-darwin\": \"nix-darwin\",
+            \"app_osbyrne_macup\": \"app_osbyrne_macup\",
+            \"old-input\": \"old-input\"
+          }
+        },
+        \"nixpkgs_5\": {
+          \"locked\": {
+            \"lastModified\": 1798263493,
+            \"narHash\": \"sha256-old1\",
+            \"owner\": \"NixOS\",
+            \"repo\": \"nixpkgs\",
+            \"rev\": \"dc6ea02711111111111111111111111111111111\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"NixOS\",
+            \"ref\": \"nixpkgs-unstable\",
+            \"repo\": \"nixpkgs\",
+            \"type\": \"github\"
+          }
+        },
+        \"nix-darwin\": {
+          \"inputs\": {
+            \"nixpkgs\": [\"nixpkgs\"]
+          },
+          \"locked\": {
+            \"lastModified\": 1798434492,
+            \"narHash\": \"sha256-darwin-same\",
+            \"owner\": \"nix-darwin\",
+            \"repo\": \"nix-darwin\",
+            \"rev\": \"2f904fcb22222222222222222222222222222222\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"nix-darwin\",
+            \"ref\": \"master\",
+            \"repo\": \"nix-darwin\",
+            \"type\": \"github\"
+          }
+        },
+        \"app_osbyrne_macup\": {
+          \"inputs\": {
+            \"updater\": \"updater_1\"
+          },
+          \"locked\": {
+            \"lastModified\": 1798490352,
+            \"narHash\": \"sha256-macup-old\",
+            \"owner\": \"osbyrne\",
+            \"repo\": \"MacUp\",
+            \"rev\": \"a42c6c6433333333333333333333333333333333\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"osbyrne\",
+            \"repo\": \"MacUp\",
+            \"type\": \"github\"
+          }
+        },
+        \"updater_1\": {
+          \"locked\": {
+            \"lastModified\": 1798328568,
+            \"narHash\": \"sha256-upd-old\",
+            \"owner\": \"osbyrne\",
+            \"repo\": \"mac-app-updater\",
+            \"rev\": \"0c6c3ff644444444444444444444444444444444\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"osbyrne\",
+            \"repo\": \"mac-app-updater\",
+            \"type\": \"github\"
+          }
+        },
+        \"old-input\": {
+          \"locked\": {
+            \"lastModified\": 1790000000,
+            \"narHash\": \"sha256-old-removed\",
+            \"url\": \"https://example.com/old.tar.gz\",
+            \"type\": \"tarball\"
+          }
+        }
+      },
+      \"root\": \"root\",
+      \"version\": 7
+    }"
+
+    let updated_lock = "{
+      \"nodes\": {
+        \"root\": {
+          \"inputs\": {
+            \"nixpkgs\": \"nixpkgs_9\",
+            \"nix-darwin\": \"nix-darwin\",
+            \"app_osbyrne_macup\": \"app_osbyrne_macup\",
+            \"new-input\": \"new-input\"
+          }
+        },
+        \"nixpkgs_9\": {
+          \"locked\": {
+            \"lastModified\": 1798500000,
+            \"narHash\": \"sha256-new1\",
+            \"owner\": \"NixOS\",
+            \"repo\": \"nixpkgs\",
+            \"rev\": \"9999999911111111111111111111111111111111\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"NixOS\",
+            \"ref\": \"nixpkgs-unstable\",
+            \"repo\": \"nixpkgs\",
+            \"type\": \"github\"
+          }
+        },
+        \"nix-darwin\": {
+          \"inputs\": {
+            \"nixpkgs\": [\"nixpkgs\"]
+          },
+          \"locked\": {
+            \"lastModified\": 1798434492,
+            \"narHash\": \"sha256-darwin-same\",
+            \"owner\": \"nix-darwin\",
+            \"repo\": \"nix-darwin\",
+            \"rev\": \"2f904fcb22222222222222222222222222222222\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"nix-darwin\",
+            \"ref\": \"master\",
+            \"repo\": \"nix-darwin\",
+            \"type\": \"github\"
+          }
+        },
+        \"app_osbyrne_macup\": {
+          \"inputs\": {
+            \"updater\": \"updater_2\"
+          },
+          \"locked\": {
+            \"lastModified\": 1798501000,
+            \"narHash\": \"sha256-macup-new\",
+            \"owner\": \"osbyrne\",
+            \"repo\": \"MacUp\",
+            \"rev\": \"bbbbbbbb33333333333333333333333333333333\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"osbyrne\",
+            \"repo\": \"MacUp\",
+            \"type\": \"github\"
+          }
+        },
+        \"updater_2\": {
+          \"locked\": {
+            \"lastModified\": 1798502000,
+            \"narHash\": \"sha256-upd-new\",
+            \"owner\": \"osbyrne\",
+            \"repo\": \"mac-app-updater\",
+            \"rev\": \"cccccccc44444444444444444444444444444444\",
+            \"type\": \"github\"
+          },
+          \"original\": {
+            \"owner\": \"osbyrne\",
+            \"repo\": \"mac-app-updater\",
+            \"type\": \"github\"
+          }
+        },
+        \"new-input\": {
+          \"locked\": {
+            \"lastModified\": 1798503000,
+            \"narHash\": \"sha256-added\",
+            \"owner\": \"example\",
+            \"repo\": \"added-flake\",
+            \"rev\": \"dddddddd55555555555555555555555555555555\",
+            \"type\": \"github\"
+          }
+        }
+      },
+      \"root\": \"root\",
+      \"version\": 7
+    }"
+
+    let manifest = StoreManifest {
+        apps: [
+            StoreAppEntry {
+                id: "flake:github:osbyrne/MacUp:default"
+                name: "MacUp"
+                kind: .Flake
+                flake_url: "github:osbyrne/MacUp"
+                input_name: "app_osbyrne_macup"
+            },
+        ]
+    }
+
+    let diffs = diff_flake_locks(orig_lock, updated_lock, manifest)
+    // Expect: MacUp (direct updated), new-input (direct added), nixpkgs (direct updated), old-input (direct removed), updater (transitive updated)
+    // nix-darwin did NOT change, and nix-darwin's follows ["nixpkgs"] must NOT be duplicated.
+    assert diffs.len() == 5
+
+    // Direct non-removed sorted by displayName/name: MacUp, new-input, nixpkgs; then removed old-input; then transitive updater
+    assert diffs[0].name == "app_osbyrne_macup"
+    assert diffs[0].display_name == "MacUp"
+    assert diffs[0].is_direct
+    assert diffs[0].change_kind == "updated"
+    assert diffs[0].compare_url == "https://github.com/osbyrne/MacUp/compare/a42c6c6433333333333333333333333333333333...bbbbbbbb33333333333333333333333333333333"
+
+    assert diffs[1].name == "new-input"
+    assert diffs[1].is_direct
+    assert diffs[1].change_kind == "added"
+    assert diffs[1].compare_url == "https://github.com/example/added-flake/commit/dddddddd55555555555555555555555555555555"
+
+    assert diffs[2].name == "nixpkgs"
+    assert diffs[2].is_direct
+    assert diffs[2].change_kind == "updated"
+    assert diffs[2].source_label == "NixOS/nixpkgs (nixpkgs-unstable)"
+    assert diffs[2].old_rev.starts_with("dc6ea027")
+    assert diffs[2].new_rev.starts_with("99999999")
+    assert diffs[2].old_last_modified == 1798263493u64
+    assert diffs[2].new_last_modified == 1798500000u64
+
+    assert diffs[3].name == "old-input"
+    assert diffs[3].is_direct
+    assert diffs[3].change_kind == "removed"
+    assert diffs[3].source_label == "https://example.com/old.tar.gz"
+
+    assert diffs[4].name == "updater"
+    assert !diffs[4].is_direct
+    assert diffs[4].input_path == "app_osbyrne_macup/updater"
+    assert diffs[4].change_kind == "updated"
+
+    // JSON round-trip and notification formatting
+    let res = CheckResult {
+        checked_at: "2026-12-29T00:00:00Z"
+        flake_lock_changed: true
+        flake_input_updates: diffs
+    }
+    let encoded = encode_check_result_json(res)
+    let decoded = decode_check_result_json(encoded)?
+    assert decoded.flake_input_updates.len() == 5
+    assert decoded.flake_input_updates[0].display_name == "MacUp"
+    assert decoded.flake_input_updates[2].old_last_modified == 1798263493u64
+    assert decoded.flake_input_updates[4].input_path == "app_osbyrne_macup/updater"
+
+    let (ntitle, nbody) = format_updates_notification(decoded)
+    assert ntitle == "5 system flake updates available"
+    assert nbody.contains("MacUp")
+    assert nbody.contains("nixpkgs")
+}
+
 test "check_for_updates runs flake eval and flake update in parallel" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let base = "/tmp/nas-parallel-check-test-${std.sys.Process.pid()}-${std.time.wall_ns()}"
@@ -805,5 +1057,7 @@ test "check_for_updates runs flake eval and flake update in parallel" {
         assert res.items[0].pname == "firefox"
         assert res.items[0].current_version == "134.0"
         assert res.items[0].available_version == "135.0"
+        assert res.flake_input_updates.len() == 1
+        assert res.flake_input_updates[0].name == "nixpkgs"
     }
 }

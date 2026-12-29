@@ -2,13 +2,68 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, Gtk  # noqa: E402
+
+
+def _short_flake_rev(fu: dict[str, Any], rev_key: str, hash_key: str) -> str:
+    rev = str(fu.get(rev_key) or "")
+    if rev:
+        return rev[:7]
+    nar = str(fu.get(hash_key) or "")
+    if nar.startswith("sha256-"):
+        nar = nar[7:]
+    return nar[:8]
+
+
+def _format_epoch(ts: Any) -> str:
+    try:
+        val = int(ts or 0)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    return datetime.fromtimestamp(val, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+def _flake_input_subtitle(fu: dict[str, Any]) -> str:
+    parts: list[str] = []
+    source = str(fu.get("sourceLabel") or "")
+    if source:
+        parts.append(source)
+    kind = str(fu.get("changeKind") or "updated")
+    old_r = _short_flake_rev(fu, "oldRev", "oldNarHash")
+    new_r = _short_flake_rev(fu, "newRev", "newNarHash")
+    if kind == "added":
+        parts.append(f"added ({new_r})" if new_r else "added")
+    elif kind == "removed":
+        parts.append(f"removed ({old_r})" if old_r else "removed")
+    elif old_r and new_r:
+        parts.append(f"{old_r} -> {new_r}")
+    elif new_r:
+        parts.append(new_r)
+
+    old_d = _format_epoch(fu.get("oldLastModified"))
+    new_d = _format_epoch(fu.get("newLastModified"))
+    if old_d and new_d and old_d != new_d:
+        parts.append(f"{old_d} -> {new_d}")
+    elif new_d:
+        parts.append(new_d)
+    elif old_d:
+        parts.append(old_d)
+
+    if not fu.get("isDirect", True):
+        ip = str(fu.get("inputPath") or "")
+        if "/" in ip:
+            parent = ip.rsplit("/", 1)[0]
+            parts.append(f"via {parent}")
+    return " · ".join(parts)
 
 
 class UpdatesPage(Gtk.ScrolledWindow):
@@ -67,8 +122,8 @@ class UpdatesPage(Gtk.ScrolledWindow):
     def refresh(self) -> None:
         busy = self.controller.is_busy
         self.check_btn.set_sensitive(not busy)
-        updates_count = self.controller.updates_count()
-        self.update_all_btn.set_sensitive(not busy and updates_count > 0)
+        has_any_update = self.controller.has_any_update()
+        self.update_all_btn.set_sensitive(not busy and has_any_update)
 
         self._clear_content()
         res = self.controller.check_result
@@ -112,7 +167,10 @@ class UpdatesPage(Gtk.ScrolledWindow):
             if pkgs:
                 ext_with_updates.append((er, pkgs))
 
-        if not items and not ext_with_updates:
+        flake_inputs = res.get("flakeInputUpdates") or []
+        flake_lock_changed = bool(res.get("flakeLockChanged"))
+
+        if not items and not ext_with_updates and not flake_inputs and not flake_lock_changed:
             status = Adw.StatusPage()
             status.set_icon_name("emblem-ok-symbolic")
             status.set_title("Everything is up to date")
@@ -164,4 +222,43 @@ class UpdatesPage(Gtk.ScrolledWindow):
                     subtitle=f"{p.get('currentVersion', '')} -> {p.get('availableVersion', '')}",
                 )
                 group.add(row)
+            self.content_box.append(group)
+
+        if flake_inputs:
+            group = Adw.PreferencesGroup(title=f"Flake Inputs ({len(flake_inputs)})")
+            for fu in flake_inputs:
+                name = str(fu.get("name") or "")
+                display = str(fu.get("displayName") or name)
+                title = f"{display} ({name})" if display and name and display != name else (display or name)
+                subtitle = _flake_input_subtitle(fu)
+                row = Adw.ActionRow(title=title, subtitle=subtitle)
+
+                compare_url = str(fu.get("compareUrl") or "")
+                if compare_url:
+                    diff_btn = Gtk.Button(label="Diff")
+                    diff_btn.add_css_class("nas-pill-neutral")
+                    diff_btn.set_valign(Gtk.Align.CENTER)
+                    diff_btn.connect(
+                        "clicked",
+                        lambda _b, u=compare_url: Gio.AppInfo.launch_default_for_uri(u, None),
+                    )
+                    row.add_suffix(diff_btn)
+
+                if fu.get("isDirect", True) and str(fu.get("changeKind") or "updated") != "removed" and name:
+                    btn = Gtk.Button(label="Update")
+                    btn.add_css_class("nas-pill-accent")
+                    btn.set_valign(Gtk.Align.CENTER)
+                    btn.set_sensitive(not busy)
+                    btn.connect("clicked", lambda _b, i=name: self.controller.update_input(i))
+                    row.add_suffix(btn)
+
+                group.add(row)
+            self.content_box.append(group)
+        elif flake_lock_changed:
+            group = Adw.PreferencesGroup(title="System Flake Updates")
+            row = Adw.ActionRow(
+                title="Flake lockfile has newer revisions",
+                subtitle="Run Check Now to inspect the exact flake inputs and commit revisions.",
+            )
+            group.add(row)
             self.content_box.append(group)

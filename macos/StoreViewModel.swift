@@ -1261,9 +1261,20 @@ final class StoreViewModel: ObservableObject {
                 updateDockBadge()
                 await refreshLocalStateAsync()
                 if result.hasAnyUpdate {
-                    let msg = result.totalUpdateCount > 0
-                        ? "Found \(result.totalUpdateCount) update\(result.totalUpdateCount == 1 ? "" : "s")."
-                        : "Flake inputs have newer revisions."
+                    let msg: String
+                    if result.totalUpdateCount > 0 {
+                        msg = "Found \(result.totalUpdateCount) update\(result.totalUpdateCount == 1 ? "" : "s")."
+                    } else if !result.flakeInputUpdates.isEmpty {
+                        let direct = result.flakeInputUpdates.filter(\.isDirect)
+                        let preview = direct.isEmpty ? result.flakeInputUpdates : direct
+                        let names = preview.prefix(3).map(\.resolvedTitle).joined(separator: ", ")
+                        let extra = result.flakeInputUpdates.count - min(preview.count, 3)
+                        msg = extra > 0
+                            ? "Flake updates available: \(names), and \(extra) more."
+                            : "Flake updates available: \(names)."
+                    } else {
+                        msg = "Flake inputs have newer revisions."
+                    }
                     phase = .succeeded(msg)
                     appendLog(msg)
                 } else {

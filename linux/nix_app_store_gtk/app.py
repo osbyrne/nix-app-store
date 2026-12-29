@@ -320,6 +320,12 @@ class NixAppStoreWindow(Adw.ApplicationWindow):
                     count += 1
         return count
 
+    def has_any_update(self) -> bool:
+        if self.updates_count() > 0:
+            return True
+        res = self.check_result or {}
+        return bool(res.get("flakeLockChanged")) or bool(res.get("flakeInputUpdates"))
+
     # --- UI updates ---
 
     def _refresh_all(self) -> None:

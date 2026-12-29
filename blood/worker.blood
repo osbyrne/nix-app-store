@@ -1030,6 +1030,35 @@ pub fn format_updates_notification(res: CheckResult) -> (str, str) {
         }
         return (title, body)
     }
+    if !res.flake_input_updates.is_empty() {
+        let preview: Vec<str> = []
+        for fu in res.flake_input_updates {
+            if !fu.is_direct { continue }
+            if preview.len() >= 4 { break }
+            let label = if !fu.display_name.is_empty() { fu.display_name.clone() } else { fu.name.clone() }
+            preview.push(label)
+        }
+        if preview.is_empty() {
+            for fu in res.flake_input_updates {
+                if preview.len() >= 4 { break }
+                let label = if !fu.display_name.is_empty() { fu.display_name.clone() } else { fu.name.clone() }
+                preview.push(label)
+            }
+        }
+        let total = res.flake_input_updates.len()
+        let title = if total == 1 {
+            "1 system flake update available"
+        } else {
+            "$total system flake updates available"
+        }
+        let joined = std.text.join(preview, ", ")
+        let body = if total > preview.len() {
+            "Flake inputs updated: $joined, and ${total - preview.len()} more."
+        } else {
+            "Flake inputs updated: $joined."
+        }
+        return (title, body)
+    }
     ("Nix App Store update available", "Flake inputs have newer revisions available.")
 }
 

@@ -277,11 +277,105 @@ struct AppUpdateItem: Codable, Identifiable, Equatable {
     }
 }
 
+struct FlakeInputUpdate: Codable, Identifiable, Equatable {
+    var name: String
+    var displayName: String?
+    var inputPath: String
+    var isDirect: Bool
+    var changeKind: String
+    var sourceType: String?
+    var sourceLabel: String?
+    var oldRev: String?
+    var newRev: String?
+    var oldNarHash: String?
+    var newNarHash: String?
+    var oldLastModified: UInt64?
+    var newLastModified: UInt64?
+    var compareUrl: String?
+
+    var id: String { "\(inputPath):\(changeKind)" }
+
+    var resolvedTitle: String {
+        if let dn = displayName, !dn.isEmpty { return dn }
+        return name
+    }
+
+    var shortOldVersion: String {
+        Self.shortRevision(rev: oldRev, narHash: oldNarHash)
+    }
+
+    var shortNewVersion: String {
+        Self.shortRevision(rev: newRev, narHash: newNarHash)
+    }
+
+    var formattedDateTransition: String? {
+        let oldStr = Self.formatEpoch(oldLastModified)
+        let newStr = Self.formatEpoch(newLastModified)
+        switch (oldStr, newStr) {
+        case let (o?, n?) where o != n: return "\(o) → \(n)"
+        case let (_, n?): return n
+        case let (o?, nil): return o
+        default: return nil
+        }
+    }
+
+    private static func shortRevision(rev: String?, narHash: String?) -> String {
+        if let r = rev, !r.isEmpty {
+            return String(r.prefix(7))
+        }
+        if let h = narHash, !h.isEmpty {
+            let cleaned = h.hasPrefix("sha256-") ? String(h.dropFirst(7)) : h
+            return String(cleaned.prefix(8))
+        }
+        return ""
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .medium
+        df.timeStyle = .none
+        return df
+    }()
+
+    private static func formatEpoch(_ ts: UInt64?) -> String? {
+        guard let ts, ts > 0 else { return nil }
+        return dateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+    }
+}
+
 struct CheckResult: Codable, Equatable {
     var checkedAt: String
     var items: [AppUpdateItem]
     var flakeLockChanged: Bool
+    var flakeInputUpdates: [FlakeInputUpdate]
     var externalSources: [ExternalSourceCheckResult]
+
+    enum CodingKeys: String, CodingKey {
+        case checkedAt, items, flakeLockChanged, flakeInputUpdates, externalSources
+    }
+
+    init(
+        checkedAt: String,
+        items: [AppUpdateItem],
+        flakeLockChanged: Bool,
+        flakeInputUpdates: [FlakeInputUpdate] = [],
+        externalSources: [ExternalSourceCheckResult]
+    ) {
+        self.checkedAt = checkedAt
+        self.items = items
+        self.flakeLockChanged = flakeLockChanged
+        self.flakeInputUpdates = flakeInputUpdates
+        self.externalSources = externalSources
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        checkedAt = try c.decode(String.self, forKey: .checkedAt)
+        items = try c.decodeIfPresent([AppUpdateItem].self, forKey: .items) ?? []
+        flakeLockChanged = try c.decodeIfPresent(Bool.self, forKey: .flakeLockChanged) ?? false
+        flakeInputUpdates = try c.decodeIfPresent([FlakeInputUpdate].self, forKey: .flakeInputUpdates) ?? []
+        externalSources = try c.decodeIfPresent([ExternalSourceCheckResult].self, forKey: .externalSources) ?? []
+    }
 
     var updatesAvailable: [AppUpdateItem] {
         items.filter(\.hasUpdate)
@@ -296,7 +390,7 @@ struct CheckResult: Codable, Equatable {
     }
 
     var hasAnyUpdate: Bool {
-        totalUpdateCount > 0 || flakeLockChanged
+        totalUpdateCount > 0 || flakeLockChanged || !flakeInputUpdates.isEmpty
     }
 }
 

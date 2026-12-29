@@ -11,6 +11,8 @@ enum InstalledFilterMode: String, CaseIterable, Identifiable {
 
 private final class AppsViewState: ObservableObject {
     @Published var filterMode: InstalledFilterMode = .storeManaged
+    @Published var showFlakeInputsWithApps: Bool = false
+    @Published var showIndirectFlakeInputs: Bool = false
 }
 
 struct AppsView: View {
@@ -421,12 +423,25 @@ struct AppsView: View {
         return true
     }
 
+    private var filteredFlakeInputUpdates: [FlakeInputUpdate] {
+        guard let inputs = viewModel.checkResult?.flakeInputUpdates, !inputs.isEmpty else { return [] }
+        let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return inputs }
+        return inputs.filter {
+            $0.name.lowercased().contains(q)
+                || $0.resolvedTitle.lowercased().contains(q)
+                || $0.inputPath.lowercased().contains(q)
+                || ($0.sourceLabel?.lowercased().contains(q) ?? false)
+        }
+    }
+
     private var hasUpdatesSection: Bool {
         hasSelfStoreUpdateCard
             || !updatableManifestEntries.isEmpty
             || !updatableNonManifestItems.isEmpty
             || !updatableExternalPackages.isEmpty
             || (viewModel.checkResult?.flakeLockChanged == true)
+            || !filteredFlakeInputUpdates.isEmpty
     }
 
     private var updatesAvailableSection: some View {
@@ -434,6 +449,18 @@ struct AppsView: View {
             + updatableManifestEntries.count
             + updatableNonManifestItems.count
             + updatableExternalPackages.count
+        let flakeInputs = filteredFlakeInputUpdates
+        let directFlakeInputs = flakeInputs.filter(\.isDirect)
+        let indirectFlakeInputs = flakeInputs.filter { !$0.isDirect }
+        let headerTitle: String = {
+            if totalShown > 0 {
+                return "Updates Available (\(totalShown))"
+            }
+            if !flakeInputs.isEmpty {
+                return "System Flake Updates (\(flakeInputs.count))"
+            }
+            return "System Flake Updates"
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 10) {
@@ -441,7 +468,7 @@ struct AppsView: View {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.accentColor)
-                    Text(totalShown > 0 ? "Updates Available (\(totalShown))" : "System Flake Updates")
+                    Text(headerTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.primary)
                 }
@@ -504,24 +531,282 @@ struct AppsView: View {
                 }
             }
 
-            if totalShown == 0 && (viewModel.checkResult?.flakeLockChanged == true) {
-                HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                        .font(.title2)
-                        .foregroundColor(.accentColor)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Flake inputs have newer revisions")
-                            .font(.headline)
-                        Text("Core flake inputs (such as nix-darwin or nixpkgs) have newer commits available.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+            if totalShown == 0 && (viewModel.checkResult?.flakeLockChanged == true || !flakeInputs.isEmpty) {
+                if !flakeInputs.isEmpty {
+                    flakeInputUpdatesList(
+                        directInputs: directFlakeInputs,
+                        indirectInputs: indirectFlakeInputs
+                    )
+                } else {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.title2)
+                            .foregroundColor(.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Flake lockfile has newer revisions")
+                                .font(.headline)
+                            Text("Run Check Updates to inspect the exact flake inputs and commit revisions.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
                     }
-                    Spacer()
+                }
+            } else if totalShown > 0 && !flakeInputs.isEmpty {
+                Divider()
+                let previewList = (directFlakeInputs.isEmpty ? flakeInputs : directFlakeInputs)
+                    .prefix(4)
+                    .map(\.resolvedTitle)
+                    .joined(separator: ", ")
+                let suffix = flakeInputs.count > 4 ? ", +\(flakeInputs.count - 4) more" : ""
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            state.showFlakeInputsWithApps.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: state.showFlakeInputsWithApps ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .frame(width: 12)
+                            Text("Flake inputs updated (\(flakeInputs.count))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.primary)
+                            if !previewList.isEmpty {
+                                Text("· \(previewList)\(suffix)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if state.showFlakeInputsWithApps {
+                        flakeInputUpdatesList(
+                            directInputs: directFlakeInputs,
+                            indirectInputs: indirectFlakeInputs
+                        )
+                        .padding(.top, 2)
+                    }
                 }
             }
         }
         .padding(16)
         .translucentSurface(cornerRadius: 16, tint: .accentColor)
+    }
+
+    @ViewBuilder
+    private func flakeInputUpdatesList(
+        directInputs: [FlakeInputUpdate],
+        indirectInputs: [FlakeInputUpdate]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let primaryInputs = directInputs.isEmpty ? indirectInputs : directInputs
+            ForEach(Array(primaryInputs.enumerated()), id: \.element.id) { idx, input in
+                flakeInputUpdateRow(input)
+                if idx < primaryInputs.count - 1 {
+                    Divider()
+                }
+            }
+
+            if !directInputs.isEmpty && !indirectInputs.isEmpty {
+                Divider()
+                    .padding(.vertical, 6)
+                let indirectPreview = indirectInputs.prefix(4).map(\.resolvedTitle).joined(separator: ", ")
+                let extra = indirectInputs.count > 4 ? ", +\(indirectInputs.count - 4) more" : ""
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        state.showIndirectFlakeInputs.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: state.showIndirectFlakeInputs ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 12)
+                        Text("Indirect dependencies (\(indirectInputs.count))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Text("· \(indirectPreview)\(extra)")
+                            .font(.caption)
+                            .foregroundColor(.secondary.opacity(0.85))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if state.showIndirectFlakeInputs {
+                    ForEach(Array(indirectInputs.enumerated()), id: \.element.id) { idx, input in
+                        flakeInputUpdateRow(input)
+                        if idx < indirectInputs.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func parentLabel(for input: FlakeInputUpdate) -> String {
+        let parts = input.inputPath.split(separator: "/").map(String.init)
+        guard parts.count > 1 else { return "" }
+        let parentParts = parts.dropLast().map { seg -> String in
+            if let entry = viewModel.manifest.apps.first(where: { $0.inputName == seg }) {
+                return entry.name
+            }
+            return seg
+        }
+        return parentParts.joined(separator: " / ")
+    }
+
+    private func flakeInputBundlePath(_ input: FlakeInputUpdate) -> String? {
+        guard input.isDirect else { return nil }
+        if let entry = viewModel.manifest.apps.first(where: { $0.inputName == input.name }) {
+            let lookupAttr = entry.kind == .nixpkgs ? (entry.attr ?? entry.name) : entry.effectivePackageKey
+            return viewModel.bundlePath(forAttr: lookupAttr, name: entry.name, flakeUrl: entry.flakeUrl)
+        }
+        if input.resolvedTitle == "Nix App Store", !viewModel.selfBundlePath.isEmpty {
+            return viewModel.selfBundlePath
+        }
+        return nil
+    }
+
+    private func flakeInputUpdateRow(_ input: FlakeInputUpdate) -> some View {
+        let bundlePath = flakeInputBundlePath(input)
+        let isAdded = input.changeKind == "added"
+        let isRemoved = input.changeKind == "removed"
+        let tintColor: Color = isRemoved ? .red : (isAdded ? .green : (input.isDirect ? .accentColor : .secondary))
+
+        return HStack(spacing: 12) {
+            if let bpath = bundlePath {
+                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: bpath))
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 36, height: 36)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(tintColor.opacity(0.14))
+                    Image(systemName: input.isDirect ? "arrow.triangle.branch" : "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(tintColor)
+                }
+                .frame(width: 36, height: 36)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(input.resolvedTitle)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+
+                    if let dn = input.displayName, !dn.isEmpty, dn != input.name {
+                        Text(input.name)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    if !input.isDirect {
+                        let parent = parentLabel(for: input)
+                        if !parent.isEmpty {
+                            Text("via \(parent)")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if isAdded || isRemoved {
+                        Text(isAdded ? "Added" : "Removed")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(isAdded ? .green : .red)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill((isAdded ? Color.green : Color.red).opacity(0.14)))
+                    }
+                }
+
+                if let source = input.sourceLabel, !source.isEmpty {
+                    Text(source)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                HStack(spacing: 6) {
+                    if isAdded, !input.shortNewVersion.isEmpty {
+                        VersionTransitionLabel(oldVersion: "", newVersion: input.shortNewVersion)
+                    } else if isRemoved, !input.shortOldVersion.isEmpty {
+                        Text(input.shortOldVersion)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    } else if !input.shortNewVersion.isEmpty {
+                        VersionTransitionLabel(oldVersion: input.shortOldVersion, newVersion: input.shortNewVersion)
+                    }
+
+                    if let dateStr = input.formattedDateTransition {
+                        if !input.shortNewVersion.isEmpty || !input.shortOldVersion.isEmpty {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Text(dateStr)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                if let urlStr = input.compareUrl, !urlStr.isEmpty, let url = URL(string: urlStr) {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Diff")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+                    .help("View commits in browser")
+                }
+
+                if input.isDirect && !isRemoved {
+                    let targetKey = input.name
+                    let isUpdating = viewModel.isActive(targetKey: targetKey)
+                    let isQueued = viewModel.isQueued(targetKey: targetKey)
+                    queueAwareUpdateButton(
+                        label: "Update",
+                        targetKey: targetKey,
+                        isUpdating: isUpdating,
+                        isQueued: isQueued
+                    ) {
+                        viewModel.updateSingleInput(
+                            input.name,
+                            displayName: input.resolvedTitle,
+                            targetID: targetKey
+                        )
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 8)
     }
 
     private var selfStoreUpdateCard: some View {

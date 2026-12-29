@@ -625,8 +625,366 @@ fn check_all_external_sources(
     }
 }
 
+struct LockNodeSnapshot {
+    name: str
+    input_path: str
+    is_direct: bool
+    source_type: str
+    owner: str
+    repo: str
+    host: str
+    ref_name: str
+    url: str
+    path: str
+    source_label: str
+    rev: str
+    nar_hash: str
+    last_modified: u64
+}
+
+fn first_non_empty(a: str, b: str) -> str {
+    if !a.is_empty() { a.clone() } else { b.clone() }
+}
+
+fn resolve_lock_target(
+    nodes: std.json.Value,
+    root_key: str,
+    target: std.json.Value,
+    depth: u64,
+) -> str {
+    if depth > 16u64 { return "" }
+    match target {
+        .Str { value } => value.clone()
+        .List { items } => {
+            let cur = root_key.clone()
+            for i in 0..items.len() {
+                let seg = match items.get(i) {
+                    .Str { value } => value.clone()
+                    _ => return ""
+                }
+                let cur_node = jget(nodes, cur)
+                let cur_inputs = jget(cur_node, "inputs")
+                let next_target = jget(cur_inputs, seg)
+                cur = resolve_lock_target(nodes, root_key, next_target, depth + 1u64)
+                if cur.is_empty() { return "" }
+            }
+            cur
+        }
+        _ => ""
+    }
+}
+
+fn build_lock_snapshot(
+    name: str,
+    input_path: str,
+    is_direct: bool,
+    node: std.json.Value,
+) -> LockNodeSnapshot {
+    let locked = jget(node, "locked")
+    let orig = jget(node, "original")
+    let source_type = first_non_empty(jstr(locked, "type"), jstr(orig, "type"))
+    let owner = first_non_empty(jstr(locked, "owner"), jstr(orig, "owner"))
+    let repo = first_non_empty(jstr(locked, "repo"), jstr(orig, "repo"))
+    let host = first_non_empty(jstr(locked, "host"), jstr(orig, "host"))
+    let ref_name = first_non_empty(jstr(orig, "ref"), jstr(locked, "ref"))
+    let url = first_non_empty(jstr(locked, "url"), jstr(orig, "url"))
+    let path = first_non_empty(jstr(locked, "path"), jstr(orig, "path"))
+    let rev = jstr(locked, "rev")
+    let nar_hash = jstr(locked, "narHash")
+    let last_modified = ju64(locked, "lastModified", 0u64)
+
+    let source_label = if !owner.is_empty() && !repo.is_empty() {
+        if !ref_name.is_empty() {
+            "$owner/$repo ($ref_name)"
+        } else {
+            "$owner/$repo"
+        }
+    } else if !url.is_empty() {
+        if !ref_name.is_empty() {
+            "$url ($ref_name)"
+        } else {
+            url.clone()
+        }
+    } else if !path.is_empty() {
+        path.clone()
+    } else {
+        let orig_id = jstr(orig, "id")
+        first_non_empty(orig_id, source_type.clone())
+    }
+
+    LockNodeSnapshot {
+        name: name.clone()
+        input_path: input_path.clone()
+        is_direct
+        source_type
+        owner
+        repo
+        host
+        ref_name
+        url
+        path
+        source_label
+        rev
+        nar_hash
+        last_modified
+    }
+}
+
+fn sorted_object_keys(obj: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if obj is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            out.push(keys.get(i).clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+fn extract_flake_lock_entries(lock_text: str) -> Map<str, LockNodeSnapshot> {
+    let entries: Map<str, LockNodeSnapshot> = Map.new()
+    if lock_text.trim().is_empty() { return entries }
+    let root = try { std.json.Value.parse(lock_text)? } catch { _ => return entries }
+    let rk = jstr(root, "root")
+    let root_key = if rk.is_empty() { "root" } else { rk }
+    let nodes = jget(root, "nodes")
+    let root_node = jget(nodes, root_key)
+    let root_inputs = jget(root_node, "inputs")
+
+    let visited_nodes: Set<str> = Set.new()
+    visited_nodes.insert(root_key.clone())
+    let queue_keys: Vec<str> = []
+    let queue_paths: Vec<str> = []
+
+    for inp_name in sorted_object_keys(root_inputs) {
+        let target = jget(root_inputs, inp_name)
+        let node_key = resolve_lock_target(nodes, root_key, target, 0u64)
+        if node_key.is_empty() || node_key == root_key { continue }
+        let node = jget(nodes, node_key)
+        let snap = build_lock_snapshot(inp_name.clone(), inp_name.clone(), true, node)
+        entries.insert(inp_name.clone(), move snap)
+        if !visited_nodes.contains(node_key) {
+            visited_nodes.insert(node_key.clone())
+            queue_keys.push(node_key)
+            queue_paths.push(inp_name.clone())
+        }
+    }
+
+    let qi = 0u64
+    while qi < queue_keys.len() {
+        let parent_key = queue_keys[qi].clone()
+        let parent_path = queue_paths[qi].clone()
+        qi += 1u64
+
+        let parent_node = jget(nodes, parent_key)
+        let parent_inputs = jget(parent_node, "inputs")
+        for edge_name in sorted_object_keys(parent_inputs) {
+            let target = jget(parent_inputs, edge_name)
+            // Skip `follows` aliases (list targets) so they are not double-counted
+            let child_key = match target {
+                .Str { value } => value.clone()
+                _ => continue
+            }
+            if child_key.is_empty() || visited_nodes.contains(child_key) { continue }
+            visited_nodes.insert(child_key.clone())
+            let child_path = "$parent_path/$edge_name"
+            let node = jget(nodes, child_key)
+            let snap = build_lock_snapshot(edge_name.clone(), child_path.clone(), false, node)
+            entries.insert(child_path.clone(), move snap)
+            queue_keys.push(child_key)
+            queue_paths.push(child_path)
+        }
+    }
+
+    entries
+}
+
+fn build_compare_url(
+    old_snap: Option<LockNodeSnapshot>,
+    new_snap: Option<LockNodeSnapshot>,
+) -> str {
+    let cur = match new_snap {
+        .Some(s) => s.clone()
+        .None => match old_snap {
+            .Some(s) => s.clone()
+            .None => return ""
+        }
+    }
+    let stype = ascii_lower(cur.source_type)
+    if cur.owner.is_empty() || cur.repo.is_empty() { return "" }
+
+    let old_rev = match old_snap {
+        .Some(o) => {
+            if ascii_lower(o.owner) == ascii_lower(cur.owner) && ascii_lower(o.repo) == ascii_lower(cur.repo) {
+                o.rev.clone()
+            } else {
+                ""
+            }
+        }
+        .None => ""
+    }
+    let new_rev = match new_snap {
+        .Some(n) => n.rev.clone()
+        .None => ""
+    }
+
+    if stype == "github" {
+        let host = if cur.host.is_empty() { "github.com" } else { cur.host }
+        if !old_rev.is_empty() && !new_rev.is_empty() && old_rev != new_rev {
+            return "https://$host/${cur.owner}/${cur.repo}/compare/$old_rev...$new_rev"
+        }
+        if !new_rev.is_empty() {
+            return "https://$host/${cur.owner}/${cur.repo}/commit/$new_rev"
+        }
+        return "https://$host/${cur.owner}/${cur.repo}"
+    }
+    if stype == "gitlab" {
+        let host = if cur.host.is_empty() { "gitlab.com" } else { cur.host }
+        if !old_rev.is_empty() && !new_rev.is_empty() && old_rev != new_rev {
+            return "https://$host/${cur.owner}/${cur.repo}/-/compare/$old_rev...$new_rev"
+        }
+        if !new_rev.is_empty() {
+            return "https://$host/${cur.owner}/${cur.repo}/-/commit/$new_rev"
+        }
+        return "https://$host/${cur.owner}/${cur.repo}"
+    }
+    ""
+}
+
+fn resolve_input_display_name(snap: LockNodeSnapshot, manifest: StoreManifest) -> str {
+    if snap.is_direct {
+        for app in manifest.apps {
+            if !app.input_name.is_empty() && app.input_name == snap.name && !app.name.is_empty() {
+                return app.name.clone()
+            }
+        }
+        if ascii_lower(snap.owner) == "osbyrne" && ascii_lower(snap.repo) == "nix-app-store" {
+            return "Nix App Store"
+        }
+    }
+    ""
+}
+
+pub fn diff_flake_locks(
+    orig_lock_text: str,
+    updated_lock_text: str,
+    manifest: StoreManifest,
+) -> Vec<FlakeInputUpdate> {
+    let old_map = extract_flake_lock_entries(orig_lock_text)
+    let new_map = extract_flake_lock_entries(updated_lock_text)
+
+    let all_paths_set: Set<str> = Set.new()
+    let all_paths: Vec<str> = []
+    for k in old_map.keys() {
+        if !all_paths_set.contains(k) {
+            all_paths_set.insert(k.clone())
+            all_paths.push(k.clone())
+        }
+    }
+    for k in new_map.keys() {
+        if !all_paths_set.contains(k) {
+            all_paths_set.insert(k.clone())
+            all_paths.push(k.clone())
+        }
+    }
+    all_paths.sort()
+
+    let out: Vec<FlakeInputUpdate> = []
+    for path in all_paths {
+        let old_opt = old_map.get_cloned(path)
+        let new_opt = new_map.get_cloned(path)
+        match (old_opt, new_opt) {
+            (.Some(o), .Some(n)) => {
+                let changed = o.rev != n.rev
+                    || o.nar_hash != n.nar_hash
+                    || o.last_modified != n.last_modified
+                    || o.source_label != n.source_label
+                if !changed { continue }
+                let display_name = resolve_input_display_name(n.clone(), manifest)
+                let compare_url = build_compare_url(.Some(o.clone()), .Some(n.clone()))
+                out.push(FlakeInputUpdate {
+                    name: n.name
+                    display_name
+                    input_path: n.input_path
+                    is_direct: n.is_direct
+                    change_kind: "updated"
+                    source_type: n.source_type
+                    source_label: n.source_label
+                    old_rev: o.rev
+                    new_rev: n.rev
+                    old_nar_hash: o.nar_hash
+                    new_nar_hash: n.nar_hash
+                    old_last_modified: o.last_modified
+                    new_last_modified: n.last_modified
+                    compare_url
+                })
+            }
+            (.None, .Some(n)) => {
+                let display_name = resolve_input_display_name(n.clone(), manifest)
+                let compare_url = build_compare_url(.None, .Some(n.clone()))
+                out.push(FlakeInputUpdate {
+                    name: n.name
+                    display_name
+                    input_path: n.input_path
+                    is_direct: n.is_direct
+                    change_kind: "added"
+                    source_type: n.source_type
+                    source_label: n.source_label
+                    old_rev: ""
+                    new_rev: n.rev
+                    old_nar_hash: ""
+                    new_nar_hash: n.nar_hash
+                    old_last_modified: 0u64
+                    new_last_modified: n.last_modified
+                    compare_url
+                })
+            }
+            (.Some(o), .None) => {
+                let display_name = resolve_input_display_name(o.clone(), manifest)
+                let compare_url = build_compare_url(.Some(o.clone()), .None)
+                out.push(FlakeInputUpdate {
+                    name: o.name
+                    display_name
+                    input_path: o.input_path
+                    is_direct: o.is_direct
+                    change_kind: "removed"
+                    source_type: o.source_type
+                    source_label: o.source_label
+                    old_rev: o.rev
+                    new_rev: ""
+                    old_nar_hash: o.nar_hash
+                    new_nar_hash: ""
+                    old_last_modified: o.last_modified
+                    new_last_modified: 0u64
+                    compare_url
+                })
+            }
+            (.None, .None) => {}
+        }
+    }
+
+    out.sort_by { lhs, rhs =>
+        if lhs.is_direct != rhs.is_direct {
+            return if lhs.is_direct { Ordering.Less } else { Ordering.Greater }
+        }
+        let lr = lhs.change_kind == "removed"
+        let rr = rhs.change_kind == "removed"
+        if lr != rr {
+            return if lr { Ordering.Greater } else { Ordering.Less }
+        }
+        let ln = if !lhs.display_name.is_empty() { lhs.display_name } else { lhs.name }
+        let rn = if !rhs.display_name.is_empty() { rhs.display_name } else { rhs.name }
+        let c = cmp_ascii_case_insensitive(ln, rn)
+        if c != Ordering.Equal { return c }
+        cmp_ascii_case_insensitive(lhs.input_path, rhs.input_path)
+    }
+
+    out
+}
+
 struct FlakeUpdateCheck {
     lock_changed: bool
+    updated_lock_text: str
     updated_pkgs: Option<Vec<RawNixPkg>>
 }
 
@@ -652,6 +1010,10 @@ fn run_flake_update_and_eval(
 
     let lock_path = std.path.join(temp_dir_update, "flake.lock")
     let updated_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
+    let updated_lock_text = try { std.sys.Fs.read_text(lock_path)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
     let lock_changed = orig_lock != updated_lock
 
     if lock_changed {
@@ -659,12 +1021,14 @@ fn run_flake_update_and_eval(
         let pkgs = evaluate_packages_with_env(config, temp_dir_update, base_env, log)?
         FlakeUpdateCheck {
             lock_changed: true
+            updated_lock_text
             updated_pkgs: .Some(pkgs)
         }
     } else {
         emit_log(log, "flake.lock is already up to date.")
         FlakeUpdateCheck {
             lock_changed: false
+            updated_lock_text
             updated_pkgs: .None
         }
     }
@@ -715,6 +1079,10 @@ pub fn check_for_updates_uncached(
 
     let lock_path = std.path.join(temp_dir_update, "flake.lock")
     let orig_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
+    let orig_lock_text = try { std.sys.Fs.read_text(lock_path)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
 
     let manifest = load_manifest(config.flake_path)
     let installed_bundles = discover_installed_gui_app_bundles()
@@ -745,9 +1113,16 @@ pub fn check_for_updates_uncached(
     }
 
     let lock_changed = update_check.lock_changed
+    let updated_lock_text = update_check.updated_lock_text
     let updated_pkgs = match update_check.updated_pkgs {
         .Some(pkgs) => pkgs
         .None => current_pkgs.clone()
+    }
+
+    let flake_input_updates = if lock_changed {
+        diff_flake_locks(orig_lock_text, updated_lock_text, manifest)
+    } else {
+        []
     }
 
     let updated_by_key: Map<str, str> = Map.new()
@@ -811,6 +1186,7 @@ pub fn check_for_updates_uncached(
         checked_at: now_iso8601()
         items
         flake_lock_changed: lock_changed
+        flake_input_updates
         external_sources: external_results
     }
 }

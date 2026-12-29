@@ -327,10 +327,29 @@ pub fn item_has_update(item: AppUpdateItem) -> bool {
 }
 
 @derive(Eq)
+pub struct FlakeInputUpdate {
+    pub name: str
+    pub display_name: str = ""
+    pub input_path: str = ""
+    pub is_direct: bool = true
+    pub change_kind: str = "updated"
+    pub source_type: str = ""
+    pub source_label: str = ""
+    pub old_rev: str = ""
+    pub new_rev: str = ""
+    pub old_nar_hash: str = ""
+    pub new_nar_hash: str = ""
+    pub old_last_modified: u64 = 0u64
+    pub new_last_modified: u64 = 0u64
+    pub compare_url: str = ""
+}
+
+@derive(Eq)
 pub struct CheckResult {
     pub checked_at: str = ""
     pub items: Vec<AppUpdateItem> = []
     pub flake_lock_changed: bool = false
+    pub flake_input_updates: Vec<FlakeInputUpdate> = []
     pub external_sources: Vec<ExternalSourceCheckResult> = []
 }
 
@@ -363,7 +382,7 @@ pub fn check_total_update_count(res: CheckResult) -> u64 {
 }
 
 pub fn check_has_any_update(res: CheckResult) -> bool {
-    check_total_update_count(res) > 0 || res.flake_lock_changed
+    check_total_update_count(res) > 0 || res.flake_lock_changed || !res.flake_input_updates.is_empty()
 }
 
 @derive(Eq)
@@ -794,8 +813,31 @@ pub fn encode_check_result_json_compact(res: CheckResult) -> str {
         ef.push(jstr_field("sourceName", ext.source_name))
         ext_strs.push("{${std.text.join(ef, ",")}}")
     }
+    let flake_strs: Vec<str> = []
+    for fu in res.flake_input_updates {
+        let ff: Vec<str> = []
+        ff.push(jstr_field("changeKind", if fu.change_kind.is_empty() { "updated" } else { fu.change_kind }))
+        push_opt_str_field(mut ff, "compareUrl", fu.compare_url)
+        push_opt_str_field(mut ff, "displayName", fu.display_name)
+        ff.push(jstr_field("inputPath", if fu.input_path.is_empty() { fu.name } else { fu.input_path }))
+        ff.push("\"isDirect\":${if fu.is_direct { "true" } else { "false" }}")
+        ff.push(jstr_field("name", fu.name))
+        if fu.new_last_modified > 0u64 {
+            ff.push("\"newLastModified\":${fu.new_last_modified}")
+        }
+        push_opt_str_field(mut ff, "newNarHash", fu.new_nar_hash)
+        push_opt_str_field(mut ff, "newRev", fu.new_rev)
+        if fu.old_last_modified > 0u64 {
+            ff.push("\"oldLastModified\":${fu.old_last_modified}")
+        }
+        push_opt_str_field(mut ff, "oldNarHash", fu.old_nar_hash)
+        push_opt_str_field(mut ff, "oldRev", fu.old_rev)
+        push_opt_str_field(mut ff, "sourceLabel", fu.source_label)
+        push_opt_str_field(mut ff, "sourceType", fu.source_type)
+        flake_strs.push("{${std.text.join(ff, ",")}}")
+    }
     let changed = if res.flake_lock_changed { "true" } else { "false" }
-    "{\"checkedAt\":${std.json.encode(res.checked_at)},\"externalSources\":[${std.text.join(ext_strs, ",")}],\"flakeLockChanged\":$changed,\"items\":[${std.text.join(item_strs, ",")}]}"
+    "{\"checkedAt\":${std.json.encode(res.checked_at)},\"externalSources\":[${std.text.join(ext_strs, ",")}],\"flakeInputUpdates\":[${std.text.join(flake_strs, ",")}],\"flakeLockChanged\":$changed,\"items\":[${std.text.join(item_strs, ",")}]}"
 }
 
 pub fn encode_check_result_json(res: CheckResult) -> str {
@@ -807,6 +849,33 @@ pub fn decode_check_result_json(text: str) -> CheckResult fails { std.json.Bad }
     let root = std.json.Value.parse(text)?
     let checked_at = jstr(root, "checkedAt")
     let flake_lock_changed = jbool(root, "flakeLockChanged", false)
+    let flake_input_updates: Vec<FlakeInputUpdate> = []
+    let farr = jget(root, "flakeInputUpdates")
+    if farr is .List { items: flist } {
+        for i in 0..flist.len() {
+            let f = flist.get(i)
+            let name = jstr(f, "name")
+            if name.is_empty() { continue }
+            let input_path = jstr(f, "inputPath")
+            let change_kind = jstr(f, "changeKind")
+            flake_input_updates.push(FlakeInputUpdate {
+                name: name.clone()
+                display_name: jstr(f, "displayName")
+                input_path: if input_path.is_empty() { name } else { input_path }
+                is_direct: jbool(f, "isDirect", true)
+                change_kind: if change_kind.is_empty() { "updated" } else { change_kind }
+                source_type: jstr(f, "sourceType")
+                source_label: jstr(f, "sourceLabel")
+                old_rev: jstr(f, "oldRev")
+                new_rev: jstr(f, "newRev")
+                old_nar_hash: jstr(f, "oldNarHash")
+                new_nar_hash: jstr(f, "newNarHash")
+                old_last_modified: ju64(f, "oldLastModified", 0u64)
+                new_last_modified: ju64(f, "newLastModified", 0u64)
+                compare_url: jstr(f, "compareUrl")
+            })
+        }
+    }
     let items: Vec<AppUpdateItem> = []
     let arr = jget(root, "items")
     if arr is .List { items: list } {
@@ -853,5 +922,5 @@ pub fn decode_check_result_json(text: str) -> CheckResult fails { std.json.Bad }
             })
         }
     }
-    CheckResult { checked_at, items, flake_lock_changed, external_sources }
+    CheckResult { checked_at, items, flake_lock_changed, flake_input_updates, external_sources }
 }
