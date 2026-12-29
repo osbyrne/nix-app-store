@@ -210,9 +210,10 @@ fn call_store_updater(
     ]
     if !approved_version.is_empty() {
         fields.push(jstr_field("version", approved_version))
-        if parent_pid >= 2u64 {
-            fields.push("\"pid\":$parent_pid")
+        if parent_pid < 2u64 || parent_pid > 2147483647u64 {
+            fail OpError { message: "Missing or invalid GUI process ID." }
         }
+        fields.push("\"pid\":$parent_pid")
     }
     let req_json = "{${std.text.join(fields, ",")}}"
     let reply = mac_bridge_updater_call(req_json)
