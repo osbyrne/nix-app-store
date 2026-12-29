@@ -343,7 +343,6 @@ struct SettingsView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)

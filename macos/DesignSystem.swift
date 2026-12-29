@@ -41,10 +41,6 @@ struct TintedCapsuleButtonStyle: ButtonStyle {
                     Capsule()
                         .fill(backgroundColor)
                 )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(borderColor, lineWidth: 0.75)
-                )
                 .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
                 .animation(.spring(response: 0.22, dampingFraction: 0.78), value: configuration.isPressed)
                 .animation(.easeOut(duration: 0.14), value: isHovered)
@@ -87,16 +83,6 @@ struct TintedCapsuleButtonStyle: ButtonStyle {
                 if configuration.isPressed { return Color.primary.opacity(0.14) }
                 if isHovered { return Color.primary.opacity(0.10) }
                 return Color.secondary.opacity(0.12)
-            }
-        }
-
-        private var borderColor: Color {
-            guard isEnabled else { return Color.primary.opacity(0.05) }
-            switch variant {
-            case .accent, .destructive:
-                return activeTint.opacity(isHovered ? 0.34 : 0.20)
-            case .neutral, .queued:
-                return Color.primary.opacity(isHovered ? 0.16 : 0.10)
             }
         }
     }
