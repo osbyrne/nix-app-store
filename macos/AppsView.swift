@@ -17,6 +17,7 @@ private final class AppsViewState: ObservableObject {
 
 struct AppsView: View {
     @ObservedObject var viewModel: StoreViewModel
+    @State private var pendingToolRemoval: ToolRemoval?
     @StateObject private var state = AppsViewState()
     @FocusState private var isInputFocused: Bool
 
@@ -68,6 +69,30 @@ struct AppsView: View {
             .padding(.bottom, 84)
         }
         .softScrollEdgeEffects()
+        .sheet(item: $pendingToolRemoval) { tool in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Remove \(tool.name)?").font(.headline)
+                Text("This will edit \(sourceFileName(tool.source)) and rebuild \(tool.source.name).")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 20) {
+                    Spacer()
+                    Button("Cancel") { pendingToolRemoval = nil }
+                        .foregroundStyle(.gray)
+                        .keyboardShortcut(.cancelAction)
+                    Button("Remove", role: .destructive) {
+                        pendingToolRemoval = nil
+                        viewModel.removeTool(tool)
+                    }
+                    .foregroundStyle(.red)
+                    .disabled(viewModel.isActive(targetKey: tool.source.id) || viewModel.isQueued(targetKey: tool.source.id))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+            }
+            .padding(24)
+            .frame(width: 350)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .focusUnifiedInput)) { _ in
             isInputFocused = true
         }
@@ -1604,6 +1629,8 @@ struct AppsView: View {
     }
 
     private func externalPackageRow(_ pkg: ExternalSourcePackage, source: ExternalPackageSource) -> some View {
+        let tool = ToolRemoval(source: source, name: pkg.pname)
+        let canRemove = tool.supported
         let isUpdating = viewModel.isActive(targetKey: source.id)
         let isQueued = viewModel.isQueued(targetKey: source.id)
 
@@ -1646,20 +1673,22 @@ struct AppsView: View {
                 }
 
                 Button {
-                    openExternalSourceFile(source)
+                    pendingToolRemoval = tool
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 13.5))
                 }
                 .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
-                .help("Open \(sourceFileName(source)) to remove \(pkg.pname)")
+                .disabled(!canRemove || isUpdating || isQueued)
+                .help(canRemove ? "Remove \(pkg.pname)" : "Use Edit Nix File to remove this tool")
 
                 Menu {
                     Button {
-                        openExternalSourceFile(source)
+                        pendingToolRemoval = tool
                     } label: {
-                        Label("Remove in \(sourceFileName(source))…", systemImage: "trash")
+                        Label("Remove \(pkg.pname)…", systemImage: "trash")
                     }
+                    .disabled(!canRemove || isUpdating || isQueued)
                     Button {
                         revealExternalSourceFile(source)
                     } label: {

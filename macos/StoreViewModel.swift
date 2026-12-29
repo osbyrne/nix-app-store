@@ -1334,10 +1334,20 @@ final class StoreViewModel: ObservableObject {
                 appendLog("GitHub update failed: \(error.localizedDescription)")
             }
 
-        case .updateExternal(let source):
-            phase = .updating(source.name)
-            appendLog("Updating external source \(source.name)...")
+        case .updateExternal(let source, let removal):
+            phase = removal.map { .removing($0.name) } ?? .updating(source.name)
+            appendLog(op.title)
+            var edit: ToolRemoval.Edit?
             do {
+                if let removal {
+                    guard externalSources.contains(source) else {
+                        throw ToolRemoval.Failure("Source changed. Refresh and retry.")
+                    }
+                    let nix = config.nixBin
+                    edit = try await Task.detached {
+                        try removal.prepare(nix: nix)
+                    }.value
+                }
                 let (refreshed, msg) = try await core.callDecoded(
                     CheckResult.self,
                     op: "update_external",
@@ -1346,14 +1356,31 @@ final class StoreViewModel: ObservableObject {
                 checkResult = refreshed
                 updateDockBadge()
                 await refreshLocalStateAsync()
-                phase = .succeeded(msg)
+                if let removal {
+                    guard let checked = refreshed.externalSources.first(where: { $0.sourceID == source.id }),
+                          checked.errorMessage?.isEmpty != false else {
+                        phase = .failed("Rebuilt \(source.name), but could not verify removal. Check for updates again.")
+                        return
+                    }
+                    if checked.packages.contains(where: { $0.pname == removal.name && $0.isInstalled }) {
+                        phase = .failed("\(removal.name) is still referenced by the rebuilt profile.")
+                        return
+                    }
+                }
+                let result = removal.map { "Removed \($0.name) from \(source.name)." } ?? msg
+                phase = .succeeded(result)
                 await NotificationManager.shared.notifyOperationFinished(
-                    title: "Updated \(source.name)",
-                    message: "The external Nix installation is now up to date."
+                    title: removal.map { "Removed \($0.name)" } ?? "Updated \(source.name)",
+                    message: removal == nil ? "The external Nix installation is now up to date." : result
                 )
             } catch {
-                phase = .failed(error.localizedDescription)
-                appendLog("External update failed: \(error.localizedDescription)")
+                var message = error.localizedDescription
+                if let edit {
+                    do { try edit.rollback() }
+                    catch { message += " Rollback failed: \(error.localizedDescription)" }
+                }
+                phase = .failed(message)
+                appendLog("External update failed: \(message)")
             }
 
         case .installDeterminateNix:
@@ -1694,6 +1721,15 @@ final class StoreViewModel: ObservableObject {
                 setFailedPhase(error.localizedDescription)
             }
         }
+    }
+
+    func removeTool(_ tool: ToolRemoval) {
+        enqueue(QueuedOperation(
+            targetKey: tool.source.id,
+            title: "Removing \(tool.name)",
+            shortLabel: tool.name,
+            kind: .updateExternal(tool.source, removal: tool)
+        ))
     }
 
     func updateExternalSource(_ source: ExternalPackageSource) {

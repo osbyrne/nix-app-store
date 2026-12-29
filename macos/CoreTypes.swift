@@ -512,7 +512,7 @@ enum QueuedOperationKind: Equatable {
     case remove(StoreAppEntry)
     case updateGithub(entryID: String, displayName: String)
     case updateInput(inputName: String, displayName: String, targetID: String, isStore: Bool)
-    case updateExternal(ExternalPackageSource)
+    case updateExternal(ExternalPackageSource, removal: ToolRemoval? = nil)
     case updateAll
     case checkUpdates
     case trashDuplicate(DuplicateAppInfo)
