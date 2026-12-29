@@ -483,7 +483,7 @@ fn encode_deep_link_json(link: StoreDeepLink) -> str {
     }
 }
 
-fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let req = std.json.Value.parse(line) ?? std.json.Value.Null
     let op = jstr(req, "op")
     let req_id = jstr(req, "reqId")
@@ -973,7 +973,7 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
     emit_worker_err(op, req_id, "Unknown worker operation: $op")
 }
 
-pub fn run_worker_loop() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+pub fn run_worker_loop() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let buf = std.bytes.Bytes.new()
     loop {
         let n = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => break }
@@ -1033,7 +1033,7 @@ pub fn format_updates_notification(res: CheckResult) -> (str, str) {
     ("Nix App Store update available", "Flake inputs have newer revisions available.")
 }
 
-pub fn run_background_check() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, MacBridgeSys } {
+pub fn run_background_check() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, MacBridgeSys } {
     let cfg = load_config()
     let res = try { check_for_updates(cfg, .Stderr)? } catch {
         e => {

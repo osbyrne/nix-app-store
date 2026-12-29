@@ -1,6 +1,6 @@
 namespace nix_app_store
 
-pub extern service MacBridgeSys {
+pub shareable extern service MacBridgeSys {
     @target(os = "macos")
     fn notify(title: [u8], body: [u8], actionable: i32) -> i32 = "nas_mac_notify"
 

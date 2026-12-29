@@ -376,11 +376,12 @@ const EVAL_PACKAGES_EXPR: str = "cfg:\nlet\n  extract = source: pkgsList:\n    b
 
 const EVAL_PACKAGES_LIST_EXPR: str = "pkgsList:\nbuiltins.filter (x: x != null) (map (p:\n  if builtins.isAttrs p && (p ? pname || p ? name) then\n    let\n      parsed = builtins.parseDrvName (p.name or (p.pname or \"unknown\"));\n    in {\n      pname = p.pname or parsed.name;\n      version = p.version or parsed.version;\n      source = \"user\";\n    }\n  else null\n) pkgsList)"
 
-fn evaluate_packages(
+fn evaluate_packages_with_env(
     config: AppConfig,
     flake_dir: str,
+    base_env: Vec<str>,
     log: LogTarget,
-) -> Vec<RawNixPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+) -> Vec<RawNixPkg> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
     let is_linux = std.os.linux()
     let is_managed = is_managed_store_flake(std.path.join(flake_dir, "flake.nix"))
     let (attr, expr) = if is_linux && is_managed {
@@ -390,10 +391,11 @@ fn evaluate_packages(
     } else {
         ("path:$flake_dir#darwinConfigurations.${config.host_name}.config", EVAL_PACKAGES_EXPR)
     }
-    let res = run_capturing(
+    let res = run_capturing_with_env(
         config.nix_bin,
         ["--extra-experimental-features", "nix-command flakes", "eval", "--json", attr, "--apply", expr],
         flake_dir,
+        base_env,
         [],
     )?
     if !res.stderr.is_empty() {
@@ -499,20 +501,60 @@ pub fn match_manifest_entry(pname: str, manifest: StoreManifest) -> Option<Store
     .None
 }
 
-fn merge_github_release_updates(
-    mut items: Vec<AppUpdateItem>,
+struct GithubReleaseCheckItem {
+    entry: StoreAppEntry
+    latest: ResolvedGithubRelease
+}
+
+fn fetch_github_release_updates(
     manifest: StoreManifest,
-    installed_bundles: Map<str, str>,
+    base_env: Vec<str>,
     log: LogTarget,
-) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+) -> Vec<GithubReleaseCheckItem> needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let entries: Vec<StoreAppEntry> = []
     for entry in manifest.apps {
-        if entry.kind != .GithubRelease || entry.github_repo.is_empty() { continue }
-        let latest = try { resolve_github_release(entry.github_repo, "", "", log)? } catch {
-            err => {
-                emit_log(log, "GitHub release check for ${entry.name} failed: ${err.message}")
-                continue
+        if entry.kind == .GithubRelease && !entry.github_repo.is_empty() {
+            entries.push(entry.clone())
+        }
+    }
+    if entries.is_empty() { return [] }
+
+    scope(max_concurrency = 6) {
+        let tasks = Vec.new_linear()
+        for i in 0..entries.len() {
+            let t = fork {
+                let entry = entries[i]
+                let res: Option<GithubReleaseCheckItem> = try {
+                    let latest = resolve_github_release_with_env(entry.github_repo, "", "", base_env, log)?
+                    .Some(GithubReleaseCheckItem { entry: entry.clone(), latest })
+                } catch {
+                    err => {
+                        emit_log(log, "GitHub release check for ${entry.name} failed: ${err.message}")
+                        .None
+                    }
+                }
+                res
+            }
+            tasks.push_linear(move t)
+        }
+        let out: Vec<GithubReleaseCheckItem> = []
+        Vec.drain_with(move tasks) { move t =>
+            if std.tasks.Task.join_ok(move t) is .Some(item) {
+                out.push(move item)
             }
         }
+        out
+    }
+}
+
+fn merge_github_release_updates(
+    mut items: Vec<AppUpdateItem>,
+    resolved: Vec<GithubReleaseCheckItem>,
+    installed_bundles: Map<str, str>,
+) {
+    for r in resolved {
+        let entry = r.entry
+        let latest = r.latest
         let has_newer = latest.tag != entry.release_tag || latest.asset_sha256 != entry.asset_sha256
         let avail = if has_newer { latest.version.clone() } else { entry.release_version.clone() }
         let found = false
@@ -548,69 +590,59 @@ fn merge_github_release_updates(
 
 fn check_all_external_sources(
     config: AppConfig,
+    home: str,
+    base_env: Vec<str>,
     log: LogTarget,
-) -> Vec<ExternalSourceCheckResult> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+) -> Vec<ExternalSourceCheckResult> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let catalog = load_external_sources(config.flake_path)
-    let results: Vec<ExternalSourceCheckResult> = []
-    for src in catalog.sources {
-        let one = try { check_external_source(config, src, log)? } catch {
-            err => {
-                emit_log(log, "External source ${src.name} failed: ${err.message}")
-                ExternalSourceCheckResult {
-                    checked_at: now_iso8601()
-                    source_id: src.id.clone()
-                    source_name: src.name.clone()
-                    packages: []
-                    error_message: err.message
+    if catalog.sources.is_empty() { return [] }
+
+    scope(max_concurrency = 4) {
+        let tasks = Vec.new_linear()
+        for i in 0..catalog.sources.len() {
+            let t = fork {
+                let src = catalog.sources[i]
+                try { check_external_source_with_env(config, src, home, base_env, log)? } catch {
+                    err => {
+                        emit_log(log, "External source ${src.name} failed: ${err.message}")
+                        ExternalSourceCheckResult {
+                            checked_at: now_iso8601()
+                            source_id: src.id.clone()
+                            source_name: src.name.clone()
+                            packages: []
+                            error_message: err.message
+                        }
+                    }
                 }
             }
+            tasks.push_linear(move t)
         }
-        results.push(move one)
+        let results: Vec<ExternalSourceCheckResult> = []
+        Vec.drain_with(move tasks) { move t =>
+            results.push(std.tasks.Task.join_ok(move t))
+        }
+        results
     }
-    results
 }
 
-pub fn check_for_updates(
+struct FlakeUpdateCheck {
+    lock_changed: bool
+    updated_pkgs: Option<Vec<RawNixPkg>>
+}
+
+fn run_flake_update_and_eval(
     config: AppConfig,
+    temp_dir_update: str,
+    orig_lock: Vec<u8>,
+    base_env: Vec<str>,
     log: LogTarget,
-) -> CheckResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
-    if !file_exists(config_flake_file(config)) {
-        emit_log(log, "No store flake.nix found at ${config.flake_path}; checking external sources only.")
-        let ext = check_all_external_sources(config, log)
-        let res = CheckResult {
-            checked_at: now_iso8601()
-            items: []
-            flake_lock_changed: false
-            external_sources: ext
-        }
-        save_cached_check_result(res)
-        return res
-    }
-
-    let stamp = std.time.wall_ns()
-    let pid = std.sys.Process.pid()
-    let temp_dir = std.path.join(cache_dir_path(), "check-$pid-$stamp")
-    try { std.sys.Fs.make_dir_all(temp_dir)? } catch {
-        e => fail OpError { message: "Failed to create temp directory: ${io_err_msg(e)}" }
-    }
-    defer {
-        let _ = try { std.sys.Fs.remove_tree(temp_dir)? } catch { _ => () }
-    }
-
-    emit_log(log, "Preparing isolated copy of flake in $temp_dir...")
-    copy_tree_filtered(config.flake_path, temp_dir, true)?
-
-    let lock_path = std.path.join(temp_dir, "flake.lock")
-    let orig_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
-
-    emit_log(log, "Evaluating currently locked packages for #${config.host_name}...")
-    let current_pkgs = evaluate_packages(config, temp_dir, log)?
-
+) -> FlakeUpdateCheck needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
     emit_log(log, "Running nix flake update in temporary directory...")
-    let code = run_streaming(
+    let code = run_streaming_with_env(
         config.nix_bin,
-        ["--extra-experimental-features", "nix-command flakes", "flake", "update", "--refresh", "--flake", "path:$temp_dir"],
-        temp_dir,
+        ["--extra-experimental-features", "nix-command flakes", "flake", "update", "--refresh", "--flake", "path:$temp_dir_update"],
+        temp_dir_update,
+        base_env,
         [],
         log,
     )?
@@ -618,19 +650,105 @@ pub fn check_for_updates(
         fail OpError { message: "nix flake update failed with exit code $code" }
     }
 
+    let lock_path = std.path.join(temp_dir_update, "flake.lock")
     let updated_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
     let lock_changed = orig_lock != updated_lock
 
-    let updated_pkgs = if lock_changed {
+    if lock_changed {
         emit_log(log, "flake.lock changed; evaluating available package versions...")
-        evaluate_packages(config, temp_dir, log)?
+        let pkgs = evaluate_packages_with_env(config, temp_dir_update, base_env, log)?
+        FlakeUpdateCheck {
+            lock_changed: true
+            updated_pkgs: .Some(pkgs)
+        }
     } else {
         emit_log(log, "flake.lock is already up to date.")
-        current_pkgs.clone()
+        FlakeUpdateCheck {
+            lock_changed: false
+            updated_pkgs: .None
+        }
+    }
+}
+
+pub fn check_for_updates(
+    config: AppConfig,
+    log: LogTarget,
+) -> CheckResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { OpError } {
+    let result = check_for_updates_uncached(config, log)?
+    save_cached_check_result(result)
+    result
+}
+
+pub fn check_for_updates_uncached(
+    config: AppConfig,
+    log: LogTarget,
+) -> CheckResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { OpError } {
+    let base_env = snapshot_base_env()
+    let home = home_dir()
+
+    if !file_exists(config_flake_file(config)) {
+        emit_log(log, "No store flake.nix found at ${config.flake_path}; checking external sources only.")
+        let ext = check_all_external_sources(config, home, base_env, log)
+        return CheckResult {
+            checked_at: now_iso8601()
+            items: []
+            flake_lock_changed: false
+            external_sources: ext
+        }
     }
 
-    let installed_bundles = discover_installed_gui_app_bundles()
+    let stamp = std.time.wall_ns()
+    let pid = std.sys.Process.pid()
+    let temp_dir = std.path.join(cache_dir_path(), "check-$pid-$stamp")
+    let temp_dir_current = std.path.join(temp_dir, "current")
+    let temp_dir_update = std.path.join(temp_dir, "update")
+    try { std.sys.Fs.make_dir_all(temp_dir)? } catch {
+        e => fail OpError { message: "Failed to create temp directory: ${io_err_msg(e)}" }
+    }
+    defer {
+        let _ = try { std.sys.Fs.remove_tree(temp_dir)? } catch { _ => () }
+    }
+
+    emit_log(log, "Preparing isolated copies of flake in $temp_dir...")
+    copy_tree_filtered(config.flake_path, temp_dir_current, true)?
+    copy_tree_filtered(temp_dir_current, temp_dir_update, false)?
+
+    let lock_path = std.path.join(temp_dir_update, "flake.lock")
+    let orig_lock: Vec<u8> = try { std.sys.Fs.read(lock_path)? } catch { _ => [] }
+
     let manifest = load_manifest(config.flake_path)
+    let installed_bundles = discover_installed_gui_app_bundles()
+
+    emit_log(log, "Evaluating currently locked packages for #${config.host_name} and checking updates in parallel...")
+    let (current_pkgs, update_check, gh_updates, external_results) = scope {
+        let gh_task = fork { fetch_github_release_updates(manifest, base_env, log) }
+        let ext_task = fork { check_all_external_sources(config, home, base_env, log) }
+
+        let nix_res: Result<(Vec<RawNixPkg>, FlakeUpdateCheck), OpError> = try {
+            all {
+                evaluate_packages_with_env(config, temp_dir_current, base_env, log)?,
+                run_flake_update_and_eval(config, temp_dir_update, orig_lock, base_env, log)?,
+            }
+        }
+        match nix_res {
+            .Ok((cur, upd)) => {
+                let gh = std.tasks.Task.join_ok(move gh_task)
+                let ext = std.tasks.Task.join_ok(move ext_task)
+                (cur, upd, gh, ext)
+            }
+            .Err(err) => {
+                std.tasks.Task.cancel(move gh_task)
+                std.tasks.Task.cancel(move ext_task)
+                fail err
+            }
+        }
+    }
+
+    let lock_changed = update_check.lock_changed
+    let updated_pkgs = match update_check.updated_pkgs {
+        .Some(pkgs) => pkgs
+        .None => current_pkgs.clone()
+    }
 
     let updated_by_key: Map<str, str> = Map.new()
     for pkg in updated_pkgs {
@@ -679,7 +797,7 @@ pub fn check_for_updates(
         })
     }
 
-    merge_github_release_updates(mut items, manifest, installed_bundles, log)
+    merge_github_release_updates(mut items, gh_updates, installed_bundles)
 
     items.sort_by { lhs, rhs =>
         let lu = item_has_update(lhs)
@@ -689,13 +807,10 @@ pub fn check_for_updates(
         cmp_ascii_case_insensitive(lhs.pname, rhs.pname)
     }
 
-    let external_results = check_all_external_sources(config, log)
-    let result = CheckResult {
+    CheckResult {
         checked_at: now_iso8601()
         items
         flake_lock_changed: lock_changed
         external_sources: external_results
     }
-    save_cached_check_result(result)
-    result
 }

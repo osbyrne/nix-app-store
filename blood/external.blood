@@ -53,20 +53,37 @@ pub fn remove_external_source(flake_dir: str, id: str) -> ExternalSourceCatalog 
     catalog
 }
 
-pub fn resolved_source_directory(source: ExternalPackageSource) -> str needs { std.sys.Env, std.sys.Fs } {
-    let p = expand_tilde(source.source_path)
+fn expand_tilde_with_home(path: str, home: str) -> str {
+    let trimmed = path.trim()
+    if trimmed == "~" { return home.clone() }
+    if trimmed.starts_with("~/") {
+        return std.path.join(home, trimmed[2..trimmed.len()].clone())
+    }
+    trimmed
+}
+
+fn resolved_source_directory_with_home(source: ExternalPackageSource, home: str) -> str needs { std.sys.Fs } {
+    let p = expand_tilde_with_home(source.source_path, home)
     if file_exists(p) && !is_directory(p) {
         return std.path.parent(p) ?? p
     }
     p
 }
 
-pub fn nix_build_file_path(source: ExternalPackageSource) -> str needs { std.sys.Env, std.sys.Fs } {
-    let p = expand_tilde(source.source_path)
+fn nix_build_file_path_with_home(source: ExternalPackageSource, home: str) -> str needs { std.sys.Fs } {
+    let p = expand_tilde_with_home(source.source_path, home)
     if file_exists(p) && !is_directory(p) {
         return p
     }
     std.path.join(p, "default.nix")
+}
+
+pub fn resolved_source_directory(source: ExternalPackageSource) -> str needs { std.sys.Env, std.sys.Fs } {
+    resolved_source_directory_with_home(source, home_dir())
+}
+
+pub fn nix_build_file_path(source: ExternalPackageSource) -> str needs { std.sys.Env, std.sys.Fs } {
+    nix_build_file_path_with_home(source, home_dir())
 }
 
 pub fn strip_output_suffix(version: str) -> str {
@@ -141,15 +158,17 @@ fn decode_raw_external_pkgs(json_str: str) -> Vec<RawExternalPkg> {
 
 const EXTRACT_EXTERNAL_EXPR: str = "p:\nlet\n  extract = x:\n    if builtins.isAttrs x && (x ? name || x ? pname) then\n      let\n        rawName = x.name or ((x.pname or \"unknown\") + \"-\" + (x.version or \"\"));\n        parsed = builtins.parseDrvName rawName;\n      in {\n        pname = x.pname or parsed.name;\n        version = x.version or parsed.version;\n      }\n    else null;\n  root = if builtins.isFunction p then p {} else p;\n  chosen =\n    if builtins.isList root then root\n    else if root ? paths then root.paths\n    else if root ? packages then root.packages\n    else [ root ];\nin builtins.filter (x: x != null) (map extract chosen)"
 
-fn evaluate_available_external(
+fn evaluate_available_external_with_env(
     config: AppConfig,
     source: ExternalPackageSource,
-) -> Vec<RawExternalPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
-    let cwd = resolved_source_directory(source)
+    home: str,
+    base_env: Vec<str>,
+) -> Vec<RawExternalPkg> needs { std.sys.Fs, std.sys.Process } fails { OpError } {
+    let cwd = resolved_source_directory_with_home(source, home)
     let res = match source.kind {
         .Flake => {
             let attr = if source.output_attr.is_empty() { "default" } else { source.output_attr.clone() }
-            run_capturing(
+            run_capturing_with_env(
                 config.nix_bin,
                 [
                     "--extra-experimental-features", "nix-command flakes",
@@ -157,11 +176,12 @@ fn evaluate_available_external(
                     "--apply", EXTRACT_EXTERNAL_EXPR,
                 ],
                 cwd,
+                base_env,
                 [],
             )?
         }
         .NixBuild => {
-            let file = nix_build_file_path(source)
+            let file = nix_build_file_path_with_home(source, home)
             let escaped = escape_nix_string(file)
             let attr = source.package_attr.trim()
             let root_expr = if attr.is_empty() {
@@ -182,7 +202,7 @@ fn evaluate_available_external(
                 "root.${std.text.join(parts, ".")}"
             }
             let expr = "let\n  v = import (builtins.toPath \"$escaped\");\n  root = if builtins.isFunction v then v {} else v;\n  selected = $root_expr;\nin selected"
-            run_capturing(
+            run_capturing_with_env(
                 config.nix_bin,
                 [
                     "--extra-experimental-features", "nix-command flakes",
@@ -190,6 +210,7 @@ fn evaluate_available_external(
                     "--apply", EXTRACT_EXTERNAL_EXPR,
                 ],
                 cwd,
+                base_env,
                 [],
             )?
         }
@@ -200,16 +221,17 @@ fn evaluate_available_external(
     decode_raw_external_pkgs(res.stdout)
 }
 
-fn packages_from_store_references(
+fn packages_from_store_references_with_env(
     config: AppConfig,
     store_path: str,
     cwd: str,
-) -> Vec<RawExternalPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    base_env: Vec<str>,
+) -> Vec<RawExternalPkg> needs { std.sys.Fs, std.sys.Process } fails { OpError } {
     let nix_dir = std.path.parent(config.nix_bin) ?? "/nix/var/nix/profiles/default/bin"
     let cand = std.path.join(nix_dir, "nix-store")
     let nix_store_bin = if is_executable_file(cand) { cand } else { "/nix/var/nix/profiles/default/bin/nix-store" }
 
-    let refs = run_capturing(nix_store_bin, ["-q", "--references", store_path.clone()], cwd, [])?
+    let refs = run_capturing_with_env(nix_store_bin, ["-q", "--references", store_path.clone()], cwd, base_env, [])?
     if refs.exit_code != 0u8 {
         fail OpError { message: "nix-store --references failed: ${refs.stderr.trim()}" }
     }
@@ -235,10 +257,11 @@ fn packages_from_store_references(
     let names_json = "[${std.text.join(encoded_names, ",")}]"
 
     let eval_expr = "let names = builtins.fromJSON (builtins.getEnv \"NIX_APP_STORE_STORE_NAMES\"); in map (n: let p = builtins.parseDrvName n; in { pname = p.name; version = p.version; }) names"
-    let eval = run_capturing(
+    let eval = run_capturing_with_env(
         config.nix_bin,
         ["--extra-experimental-features", "nix-command flakes", "eval", "--json", "--impure", "--expr", eval_expr],
         cwd,
+        base_env,
         [("NIX_APP_STORE_STORE_NAMES", names_json)],
     )?
     if eval.exit_code != 0u8 { return [] }
@@ -266,13 +289,15 @@ fn packages_from_bin_symlinks(profile_path: str) -> Vec<RawExternalPkg> needs { 
     results
 }
 
-fn installed_external_packages(
+fn installed_external_packages_with_env(
     config: AppConfig,
     source: ExternalPackageSource,
-) -> Vec<RawExternalPkg> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { OpError } {
+    home: str,
+    base_env: Vec<str>,
+) -> Vec<RawExternalPkg> needs { std.sys.Fs, std.sys.Process } fails { OpError } {
     let profile = source.profile_path.trim()
     if profile.is_empty() { return [] }
-    let expanded = expand_tilde(profile)
+    let expanded = expand_tilde_with_home(profile, home)
     let link_exists = try {
         let _ = std.sys.Fs.lstat(expanded)?
         true
@@ -286,20 +311,24 @@ fn installed_external_packages(
             return [RawExternalPkg { pname, version }]
         }
     }
-    let cwd = resolved_source_directory(source)
-    let from_refs = try { packages_from_store_references(config, store_path, cwd)? } catch { _ => [] }
+    let cwd = resolved_source_directory_with_home(source, home)
+    let from_refs = try { packages_from_store_references_with_env(config, store_path, cwd, base_env)? } catch { _ => [] }
     if !from_refs.is_empty() { return from_refs }
     packages_from_bin_symlinks(expanded)
 }
 
-pub fn check_external_source(
+pub fn check_external_source_with_env(
     config: AppConfig,
     source: ExternalPackageSource,
+    home: str,
+    base_env: Vec<str>,
     log: LogTarget,
-) -> ExternalSourceCheckResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
+) -> ExternalSourceCheckResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { OpError } {
     emit_log(log, "Checking external source ${source.name} (${external_source_summary(source)})...")
-    let available = evaluate_available_external(config, source)?
-    let installed = installed_external_packages(config, source)?
+    let (available, installed) = all {
+        evaluate_available_external_with_env(config, source, home, base_env)?,
+        installed_external_packages_with_env(config, source, home, base_env)?,
+    }
     emit_log(log, "Found ${installed.len()} active package(s) and ${available.len()} available package(s) for ${source.name}.")
 
     let installed_by_key: Map<str, RawExternalPkg> = Map.new()

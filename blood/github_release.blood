@@ -392,8 +392,8 @@ pub fn select_linux_asset(
     best
 }
 
-fn curl_https_get(url: str) -> str needs { std.sys.Env, std.sys.Process } fails { OpError } {
-    let res = run_capturing(
+fn curl_https_get_with_env(url: str, base_env: Vec<str>) -> str needs { std.sys.Process } fails { OpError } {
+    let res = run_capturing_with_env(
         "curl",
         [
             "-q",
@@ -407,6 +407,7 @@ fn curl_https_get(url: str) -> str needs { std.sys.Env, std.sys.Process } fails 
             url.clone(),
         ],
         "",
+        base_env,
         [],
     )?
     if res.exit_code != 0u8 {
@@ -417,12 +418,13 @@ fn curl_https_get(url: str) -> str needs { std.sys.Env, std.sys.Process } fails 
     res.stdout
 }
 
-pub fn resolve_github_release(
+pub fn resolve_github_release_with_env(
     raw_repo: str,
     preferred_asset: str,
     explicit_sha256: str,
+    base_env: Vec<str>,
     log: LogTarget,
-) -> ResolvedGithubRelease needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { OpError } {
+) -> ResolvedGithubRelease needs { std.sys.Process, std.sys.Stdio } fails { OpError } {
     let repo = normalize_github_repo(raw_repo)
     if repo.is_empty() {
         fail OpError { message: "Invalid GitHub repository: $raw_repo (expected owner/repo)." }
@@ -430,7 +432,7 @@ pub fn resolve_github_release(
 
     emit_log(log, "Fetching latest GitHub release for $repo...")
     let api_url = "https://api.github.com/repos/$repo/releases/latest"
-    let json_text = curl_https_get(api_url)?
+    let json_text = curl_https_get_with_env(api_url, base_env)?
     let release = parse_github_release_json(json_text)?
 
     let selected_opt = if std.os.linux() {
@@ -460,7 +462,7 @@ pub fn resolve_github_release(
         for pair in checksum_files {
             let (chk_asset, is_single) = pair
             emit_log(log, "Reading SHA-256 checksums from ${chk_asset.name}...")
-            let chk_text = try { curl_https_get(chk_asset.download_url)? } catch { _ => continue }
+            let chk_text = try { curl_https_get_with_env(chk_asset.download_url, base_env)? } catch { _ => continue }
             let parsed_hash = parse_sha256_from_checksums_text(chk_text, selected.name, is_single)
             if !parsed_hash.is_empty() {
                 resolved_hash = parsed_hash
@@ -484,4 +486,13 @@ pub fn resolve_github_release(
         asset_url: selected.download_url
         asset_sha256: resolved_hash
     }
+}
+
+pub fn resolve_github_release(
+    raw_repo: str,
+    preferred_asset: str,
+    explicit_sha256: str,
+    log: LogTarget,
+) -> ResolvedGithubRelease needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { OpError } {
+    resolve_github_release_with_env(raw_repo, preferred_asset, explicit_sha256, snapshot_base_env(), log)?
 }

@@ -748,3 +748,62 @@ test "homebrew formula parsing, nixpkgs mapping, and declarative homebrew flake 
     assert flake.contains("manifestHomebrew.brews")
     assert flake.contains("manifestHomebrew.casks")
 }
+
+test "check_for_updates runs flake eval and flake update in parallel" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let base = "/tmp/nas-parallel-check-test-${std.sys.Process.pid()}-${std.time.wall_ns()}"
+        let flake_dir = std.path.join(base, "flake")
+        std.sys.Fs.make_dir_all(flake_dir)?
+        defer {
+            let _ = try { std.sys.Fs.remove_tree(base)? } catch { _ => () }
+        }
+
+        let fake_nix = std.path.join(base, "fake-nix.sh")
+        let script = std.text.join([
+            "#!/bin/sh",
+            "set -eu",
+            "mode=\"\"",
+            "for a in \"$$@\"; do",
+            "  if [ \"$$a\" = \"update\" ]; then mode=\"update\"; fi",
+            "  if [ \"$$a\" = \"eval\" ]; then mode=\"eval\"; fi",
+            "done",
+            "if [ \"$$mode\" = \"update\" ]; then",
+            "  cat <<'EOF' > \"$$PWD/flake.lock\"",
+            "{\"nodes\":{\"root\":{\"inputs\":{\"nixpkgs\":\"nixpkgs\"}},\"nixpkgs\":{\"locked\":{\"lastModified\":1798500000,\"narHash\":\"sha256-new\",\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"type\":\"github\"},\"original\":{\"owner\":\"NixOS\",\"ref\":\"nixpkgs-unstable\",\"repo\":\"nixpkgs\",\"type\":\"github\"}}},\"root\":\"root\",\"version\":7}",
+            "EOF",
+            "  exit 0",
+            "fi",
+            "if [ \"$$mode\" = \"eval\" ]; then",
+            "  if grep -q \"bbbbbbbb\" \"$$PWD/flake.lock\"; then",
+            "    echo '[{\"pname\":\"firefox\",\"version\":\"135.0\",\"source\":\"system\"}]'",
+            "  else",
+            "    echo '[{\"pname\":\"firefox\",\"version\":\"134.0\",\"source\":\"system\"}]'",
+            "  fi",
+            "  exit 0",
+            "fi",
+            "exit 1",
+            "",
+        ], "\n")
+        let script_bytes = std.bytes.of_str(script)
+        std.sys.Fs.write_atomic(fake_nix, script_bytes.view_of())?
+        let chmod_res = run_capturing("/bin/chmod", ["+x", fake_nix.clone()], "", [])?
+        assert chmod_res.exit_code == 0u8
+
+        let flake_bytes = std.bytes.of_str("{ outputs = _: {}; }\n")
+        std.sys.Fs.write_atomic(std.path.join(flake_dir, "flake.nix"), flake_bytes.view_of())?
+        let lock_bytes = std.bytes.of_str("{\"nodes\":{\"root\":{\"inputs\":{\"nixpkgs\":\"nixpkgs\"}},\"nixpkgs\":{\"locked\":{\"lastModified\":1798400000,\"narHash\":\"sha256-old\",\"owner\":\"NixOS\",\"repo\":\"nixpkgs\",\"rev\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"type\":\"github\"},\"original\":{\"owner\":\"NixOS\",\"ref\":\"nixpkgs-unstable\",\"repo\":\"nixpkgs\",\"type\":\"github\"}}},\"root\":\"root\",\"version\":7}\n")
+        std.sys.Fs.write_atomic(std.path.join(flake_dir, "flake.lock"), lock_bytes.view_of())?
+
+        let cfg = AppConfig {
+            flake_path: flake_dir
+            host_name: "test-host"
+            nix_bin: fake_nix
+        }
+        let res = check_for_updates_uncached(cfg, .Silent)?
+        assert res.flake_lock_changed
+        assert res.items.len() == 1
+        assert res.items[0].pname == "firefox"
+        assert res.items[0].current_version == "134.0"
+        assert res.items[0].available_version == "135.0"
+    }
+}

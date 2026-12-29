@@ -1,6 +1,6 @@
 Package {
     name: "nix_app_store"
-    caps: [.Process, .Stdio, .Env, .Fs, .Clock]
+    caps: [.Process, .Stdio, .Env, .Fs, .Clock, .Scheduler]
     entry: "nix_app_store.main"
     ffi: Ffi {
         symbols: ["nas_mac_*"]
