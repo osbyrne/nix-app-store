@@ -476,7 +476,6 @@ struct StoreSelfUpdateState: Equatable {
 
 struct CoreStatePayload: Codable {
     var config: AppConfig
-    var defaultStorePath: String
     var appVersion: String
     var envStatus: EnvironmentStatus
     var manifest: StoreManifest

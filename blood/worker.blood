@@ -390,7 +390,6 @@ fn encode_local_state_json(
 
     let f: Vec<str> = [
         "\"config\":${encode_config_json_compact(cfg)}",
-        jstr_field("defaultStorePath", default_store_path()),
         jstr_field("appVersion", app_version()),
         "\"envStatus\":${encode_env_status_json(env_st)}",
         "\"manifest\":${encode_manifest_json_compact(manifest)}",

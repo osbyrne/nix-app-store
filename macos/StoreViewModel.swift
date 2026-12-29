@@ -6,7 +6,6 @@ import SwiftUI
 final class StoreViewModel: ObservableObject {
     @Published var isShowingSettings: Bool = false
     @Published var config = AppConfig()
-    @Published var defaultStorePath: String = "~/.config/nix-app-store"
     @Published var appVersion: String = Bundle.main.appShortVersion
     @Published var envStatus = EnvironmentStatus()
     @Published var manifest = StoreManifest()
@@ -280,7 +279,6 @@ final class StoreViewModel: ObservableObject {
 
     private func applyStatePayload(_ state: CoreStatePayload, initial: Bool) {
         config = state.config
-        defaultStorePath = state.defaultStorePath
         appVersion = state.appVersion
         envStatus = state.envStatus
         manifest = state.manifest

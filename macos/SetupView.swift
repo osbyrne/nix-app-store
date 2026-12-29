@@ -3,6 +3,7 @@ import SwiftUI
 
 private final class SettingsViewState: ObservableObject {
     @Published var editFlakePath: String = ""
+    @Published var pathError: String?
     @Published var editIntervalHours: Int = 24
 
     @Published var linkTargetKind: StoreAppKind = .githubRelease
@@ -73,6 +74,12 @@ struct SettingsView: View {
             syncFieldsFromConfig()
             refreshGeneratedLink()
             viewModel.refreshDmgHandlerStatus()
+        }
+        .task(id: state.editFlakePath) {
+            while !Task.isCancelled {
+                state.pathError = flakePathError()
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
         .onChange(of: viewModel.config) { _, _ in
             syncFieldsFromConfig()
@@ -302,14 +309,24 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Flake Path:")
+                    Text("Flake path")
                         .frame(width: 110, alignment: .trailing)
-                    TextField("~/.config/nix-app-store", text: $state.editFlakePath)
-                        .textFieldStyle(.roundedBorder)
+                    Text(verbatim: state.editFlakePath)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(state.editFlakePath)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Choose…") {
                         pickFlakeDirectory()
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+                }
+
+                if let error = state.pathError {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
 
                 HStack {
@@ -341,16 +358,15 @@ struct SettingsView: View {
 
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Reset to ~/.config/nix-app-store") {
-                        state.editFlakePath = viewModel.defaultStorePath
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
-                    Button("Save Settings") {
+                    Button("Save settings") {
+                        state.pathError = flakePathError()
+                        guard state.pathError == nil else { return }
                         var updated = viewModel.config
-                        updated.flakePath = state.editFlakePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        updated.flakePath = state.editFlakePath
                         updated.updateCheckIntervalSeconds = state.editIntervalHours * 3600
                         viewModel.saveConfig(updated)
                     }
+                    .disabled(state.pathError != nil)
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
                 }
             }
@@ -597,12 +613,29 @@ struct SettingsView: View {
         }
     }
 
+    private func flakePathError() -> String? {
+        let path = state.editFlakePath
+        guard !path.isEmpty else { return nil }
+        let files = FileManager.default
+        var directory: ObjCBool = false
+        guard files.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else {
+            return "This folder is unavailable. Choose a folder containing flake.nix."
+        }
+        let flake = URL(fileURLWithPath: path).appendingPathComponent("flake.nix")
+        guard (try? flake.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              files.isReadableFile(atPath: flake.path) else {
+            return "Choose a folder containing a readable flake.nix."
+        }
+        return nil
+    }
+
     private func pickFlakeDirectory() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
+        panel.canCreateDirectories = false
+        panel.message = "Choose a folder containing flake.nix."
         panel.prompt = "Select Flake Directory"
         if panel.runModal() == .OK, let url = panel.url {
             state.editFlakePath = url.path
