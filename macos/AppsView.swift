@@ -11,7 +11,6 @@ enum InstalledFilterMode: String, CaseIterable, Identifiable {
 
 private final class AppsViewState: ObservableObject {
     @Published var filterMode: InstalledFilterMode = .storeManaged
-    @Published var showFlakeInputsWithApps: Bool = false
     @Published var showIndirectFlakeInputs: Bool = false
 }
 
@@ -460,34 +459,105 @@ struct AppsView: View {
         }
     }
 
-    private var hasUpdatesSection: Bool {
-        hasSelfStoreUpdateCard
-            || !updatableManifestEntries.isEmpty
-            || !updatableNonManifestItems.isEmpty
-            || !updatableExternalPackages.isEmpty
-            || (viewModel.checkResult?.flakeLockChanged == true)
-            || !filteredFlakeInputUpdates.isEmpty
-    }
-
-    private var updatesAvailableSection: some View {
-        let totalShown = (hasSelfStoreUpdateCard ? 1 : 0)
+    private var appUpdateCount: Int {
+        (hasSelfStoreUpdateCard ? 1 : 0)
             + updatableManifestEntries.count
             + updatableNonManifestItems.count
             + updatableExternalPackages.count
+    }
+
+    private var hasLockfileNotice: Bool {
+        guard let result = viewModel.checkResult else { return false }
+        return result.flakeLockChanged && result.flakeInputUpdates.isEmpty
+    }
+
+    private var hasUpdatesSection: Bool {
+        appUpdateCount > 0 || hasLockfileNotice || !filteredFlakeInputUpdates.isEmpty
+    }
+
+    @ViewBuilder
+    private var updatesAvailableSection: some View {
+        let count = appUpdateCount
         let flakeInputs = filteredFlakeInputUpdates
         let directFlakeInputs = flakeInputs.filter(\.isDirect)
         let indirectFlakeInputs = flakeInputs.filter { !$0.isDirect }
-        let headerTitle: String = {
-            if totalShown > 0 {
-                return "Updates Available (\(totalShown))"
-            }
-            if !flakeInputs.isEmpty {
-                return "System Flake Updates (\(flakeInputs.count))"
-            }
-            return "System Flake Updates"
-        }()
 
-        return VStack(alignment: .leading, spacing: 14) {
+        if count > 0 {
+            updateSection("App updates (\(count))", showUpdateAll: true) {
+                appUpdateRows
+            }
+        }
+
+        if !flakeInputs.isEmpty || hasLockfileNotice {
+            let title = flakeInputs.isEmpty ? "System flake updates" : "System flake updates (\(flakeInputs.count))"
+            updateSection(title, showUpdateAll: count == 0) {
+                if !flakeInputs.isEmpty {
+                    flakeInputUpdatesList(
+                        directInputs: directFlakeInputs,
+                        indirectInputs: indirectFlakeInputs
+                    )
+                } else {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.title2)
+                            .foregroundColor(.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Flake lockfile has newer revisions")
+                                .font(.headline)
+                            Text("Run Check Updates to inspect the exact flake inputs and commit revisions.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var appUpdateRows: some View {
+        if hasSelfStoreUpdateCard {
+            selfStoreUpdateCard
+        }
+
+        if !updatableManifestEntries.isEmpty {
+            LazyVGrid(columns: appColumns, alignment: .leading, spacing: 20) {
+                ForEach(updatableManifestEntries) { entry in
+                    manifestCard(entry)
+                }
+            }
+        }
+
+        if !updatableNonManifestItems.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(updatableNonManifestItems.enumerated()), id: \.element.id) { idx, item in
+                    nonManifestUpdateRow(item)
+                    if idx < updatableNonManifestItems.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+        }
+
+        if !updatableExternalPackages.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(updatableExternalPackages.enumerated()), id: \.element.pkg.id) { idx, pair in
+                    externalPackageRow(pair.pkg, source: pair.source)
+                    if idx < updatableExternalPackages.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+
+    private func updateSection<Content: View>(
+        _ headerTitle: String,
+        showUpdateAll: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.down.circle.fill")
@@ -500,7 +570,7 @@ struct AppsView: View {
                 Spacer()
                 let isUpdatingAll = viewModel.isActive(targetKey: "update-all")
                 let isQueuedAll = viewModel.isQueued(targetKey: "update-all")
-                if viewModel.checkResult?.hasAnyUpdate == true {
+                if showUpdateAll, viewModel.checkResult?.hasAnyUpdate == true {
                     Button {
                         viewModel.updateAll()
                     } label: {
@@ -522,104 +592,7 @@ struct AppsView: View {
 
             Divider()
 
-            if hasSelfStoreUpdateCard {
-                selfStoreUpdateCard
-            }
-
-            if !updatableManifestEntries.isEmpty {
-                LazyVGrid(columns: appColumns, alignment: .leading, spacing: 20) {
-                    ForEach(updatableManifestEntries) { entry in
-                        manifestCard(entry)
-                    }
-                }
-            }
-
-            if !updatableNonManifestItems.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(updatableNonManifestItems.enumerated()), id: \.element.id) { idx, item in
-                        nonManifestUpdateRow(item)
-                        if idx < updatableNonManifestItems.count - 1 {
-                            Divider()
-                        }
-                    }
-                }
-            }
-
-            if !updatableExternalPackages.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(updatableExternalPackages.enumerated()), id: \.element.pkg.id) { idx, pair in
-                        externalPackageRow(pair.pkg, source: pair.source)
-                        if idx < updatableExternalPackages.count - 1 {
-                            Divider()
-                        }
-                    }
-                }
-            }
-
-            if totalShown == 0 && (viewModel.checkResult?.flakeLockChanged == true || !flakeInputs.isEmpty) {
-                if !flakeInputs.isEmpty {
-                    flakeInputUpdatesList(
-                        directInputs: directFlakeInputs,
-                        indirectInputs: indirectFlakeInputs
-                    )
-                } else {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .font(.title2)
-                            .foregroundColor(.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Flake lockfile has newer revisions")
-                                .font(.headline)
-                            Text("Run Check Updates to inspect the exact flake inputs and commit revisions.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                }
-            } else if totalShown > 0 && !flakeInputs.isEmpty {
-                Divider()
-                let previewList = (directFlakeInputs.isEmpty ? flakeInputs : directFlakeInputs)
-                    .prefix(4)
-                    .map(\.resolvedTitle)
-                    .joined(separator: ", ")
-                let suffix = flakeInputs.count > 4 ? ", +\(flakeInputs.count - 4) more" : ""
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            state.showFlakeInputsWithApps.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: state.showFlakeInputsWithApps ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(.secondary)
-                                .frame(width: 12)
-                            Text("Flake inputs updated (\(flakeInputs.count))")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.primary)
-                            if !previewList.isEmpty {
-                                Text("· \(previewList)\(suffix)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if state.showFlakeInputsWithApps {
-                        flakeInputUpdatesList(
-                            directInputs: directFlakeInputs,
-                            indirectInputs: indirectFlakeInputs
-                        )
-                        .padding(.top, 2)
-                    }
-                }
-            }
+            content()
         }
         .padding(16)
         .translucentSurface(cornerRadius: 16, tint: .accentColor)
