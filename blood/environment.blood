@@ -5,11 +5,7 @@ pub fn current_architecture() -> str {
         .X86_64 => "x86_64"
         .Aarch64 => "aarch64"
     }
-    if std.os.linux() {
-        "$cpu-linux"
-    } else {
-        "$cpu-darwin"
-    }
+    "$cpu-darwin"
 }
 
 pub fn resolve_nix_executable(configured: str) -> str needs { std.sys.Env, std.sys.Fs } {
@@ -53,13 +49,8 @@ pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.s
         }
     }
 
-    // On Linux, Nix App Store builds a user-level declarative profile (no nix-darwin required).
-    let darwin_exists = if std.os.linux() {
-        true
-    } else {
-        is_executable_file(config.darwin_rebuild_bin)
-            || is_executable_file("/run/current-system/sw/bin/darwin-rebuild")
-    }
+    let darwin_exists = is_executable_file(config.darwin_rebuild_bin)
+        || is_executable_file("/run/current-system/sw/bin/darwin-rebuild")
 
     let flake_file = config_flake_file(config)
     let flake_exists = file_exists(flake_file)
@@ -83,13 +74,8 @@ pub fn inspect_environment(config: AppConfig) -> EnvironmentStatus needs { std.s
 }
 
 pub fn install_determinate_nix(log: LogTarget) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { OpError } {
-    if std.os.linux() {
-        emit_log(log, "Starting Determinate Nix installation for Linux...")
-        emit_log(log, "Requesting administrator authorization (polkit)...")
-    } else {
-        emit_log(log, "Starting Determinate Nix installation for macOS...")
-        emit_log(log, "Requesting administrator authorization (Touch ID / password)...")
-    }
+    emit_log(log, "Starting Determinate Nix installation for macOS...")
+    emit_log(log, "Requesting administrator authorization (Touch ID / password)...")
     let cmd = "curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install --no-confirm"
     run_privileged_shell(cmd, log)?
     emit_log(log, "Determinate Nix installation finished.")

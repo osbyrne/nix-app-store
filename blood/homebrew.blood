@@ -24,7 +24,6 @@ pub fn locate_brew_binary() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     let candidates = [
         "/opt/homebrew/bin/brew",
         "/usr/local/bin/brew",
-        "/home/linuxbrew/.linuxbrew/bin/brew",
     ]
     for p in candidates {
         if is_executable_file(p) {
@@ -535,9 +534,6 @@ pub fn inspect_homebrew_status(
     manifest: StoreManifest,
     verify_with_nix: bool,
 ) -> HomebrewStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.os.linux() {
-        return HomebrewStatus {}
-    }
     let brew_bin = locate_brew_binary()
     if brew_bin.is_empty() {
         return HomebrewStatus {

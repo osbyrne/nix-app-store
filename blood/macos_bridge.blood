@@ -11,17 +11,11 @@ pub shareable extern service MacBridgeSys {
     fn updater_call(req: [u8], mut out: [u8]) -> i64 = "nas_mac_updater_call"
 }
 
-pub fn mac_bridge_notify(title: str, body: str, actionable: bool) needs { std.sys.Env, std.sys.Process, MacBridgeSys } {
+pub fn mac_bridge_notify(title: str, body: str, actionable: bool) needs { MacBridgeSys } {
     if std.os.target() is .MacOs {
         let tb = std.bytes.of_str(title)
         let bb = std.bytes.of_str(body)
         let _ = MacBridgeSys.notify(tb.view_of(), bb.view_of(), if actionable { 1i32 } else { 0i32 })
-    } else {
-        let _ = try {
-            run_capturing("notify-send", ["-a", "Nix App Store", title.clone(), body.clone()], "", [])?
-        } catch {
-            _ => RunResult { exit_code: 0u8, stdout: "", stderr: "" }
-        }
     }
 }
 

@@ -31,20 +31,8 @@ pub fn settings_file_path() -> str needs { std.sys.Env } {
     std.path.join(default_store_path(), "settings.json")
 }
 
-pub fn default_host_name() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let fallback = if std.os.linux() { "linux" } else { "mac" }
-    if std.os.linux() {
-        let etc_host = try { std.sys.Fs.read_text("/etc/hostname")? } catch {
-            std.sys.IoError { .. } => ""
-            std.Malformed { .. } => ""
-        }
-        let cleaned = etc_host.trim()
-        if !cleaned.is_empty() {
-            let parts = cleaned.split(".")
-            let first = if parts.is_empty() { cleaned } else { parts[0].trim() }
-            if !first.is_empty() { return first }
-        }
-    }
+pub fn default_host_name() -> str needs { std.sys.Env, std.sys.Process } {
+    let fallback = "mac"
     let res = try { run_capturing("hostname", ["-s"], "", [])? } catch {
         _ => return fallback
     }
