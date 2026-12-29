@@ -13,6 +13,8 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+  actions: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -90,7 +92,7 @@ jobs:
             gh release create "$TAG" dist/* "${ARGS[@]}"
           fi
 
-      - name: Pin verified release image on main
+      - name: Propose verified release image and enable auto-merge
         if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -108,5 +110,16 @@ jobs:
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit -m "Pin Nix App Store $TAG prebuilt image for Nix"
-            git push origin HEAD:main
+            branch="release-pin/$TAG-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            git push origin "HEAD:refs/heads/$branch"
+            pr=$(gh pr create --base main --head "$branch" \
+              --title "Pin Nix App Store $TAG prebuilt image for Nix" \
+              --body "Verified the published archive against the build from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID.")
+            echo "Release pin PR: $pr" >> "$GITHUB_STEP_SUMMARY"
+
+            # Explicit dispatch runs checks on the pin commit even when the
+            # workflow token's PR event cannot start them automatically.
+            gh workflow run macos.yml --ref "$branch"
+            gh workflow run web-ci.yml --ref "$branch"
+            gh pr merge "$pr" --auto --squash --match-head-commit "$(git rev-parse HEAD)"
           fi
