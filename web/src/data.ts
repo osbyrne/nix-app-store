@@ -318,29 +318,34 @@ export const DARWIN_MODULE_SNIPPET = `{
   };
 }`;
 
-export type ProtocolMode = "flake" | "nixpkgs";
+export const protocolModes = ["flake", "github", "nixpkgs"] as const;
+export type ProtocolMode = (typeof protocolModes)[number];
+export const protocolOptions = {
+  flake: { label: "Custom flake", field: "Flake reference", target: "github:osbyrne/MacUp", name: "MacUp" },
+  github: { label: "GitHub release", field: "GitHub repository (owner/repo)", target: "osbyrne/macclean", name: "MacClean" },
+  nixpkgs: { label: "nixpkgs package", field: "nixpkgs attribute", target: "raycast", name: "Raycast" },
+} as const;
 
 export function buildProtocolUrl(
   mode: ProtocolMode,
   target: string,
   displayName: string,
 ): string {
-  const cleanTarget = target.trim() || (mode === "flake" ? "github:osbyrne/MacUp" : "raycast");
+  const cleanTarget = target.trim() || protocolOptions[mode].target;
   const cleanName = displayName.trim();
   const params = new URLSearchParams();
-  if (mode === "flake") {
-    params.set("flake", cleanTarget);
-  } else {
-    params.set("pkg", cleanTarget);
-  }
+  params.set(mode === "nixpkgs" ? "pkg" : mode, cleanTarget);
   if (cleanName.length > 0) {
     params.set("name", cleanName);
   }
-  return `nix-app-store://install?${params.toString()}`;
+  return `nix-app-store://install?${params.toString().replaceAll("+", "%20")}`;
 }
 
 export function buildHtmlSnippet(url: string, label: string): string {
-  const safeLabel = label.trim() || "App";
+  const safeLabel = (label.trim() || "App")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
   return `<a href="${url}">Download ${safeLabel} with Nix App Store</a>`;
 }
 

@@ -850,19 +850,6 @@ final class StoreViewModel: ObservableObject {
         }
     }
 
-    func buildInstallLink(kind: StoreAppKind, target: String, name: String) async -> BuiltInstallLink? {
-        do {
-            let (built, _) = try await queryCore.callDecoded(
-                BuiltInstallLink.self,
-                op: "build_link",
-                params: ["kind": kind.rawValue, "target": target, "name": name]
-            )
-            return built
-        } catch {
-            return nil
-        }
-    }
-
     func searchNixpkgsNow(queryOverride: String? = nil) {
         let query = (queryOverride ?? searchFilterText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {

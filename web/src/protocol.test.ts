@@ -13,6 +13,13 @@ import { LLMS_TXT, PUBLISH_MARKDOWN_DOC } from "./publishDoc";
 import { pathnameForRoute, routeFromPathname } from "./routes";
 
 describe("protocol link builders", () => {
+  it("encodes GitHub releases and spaces for the native URL parser", () => {
+    expect(buildProtocolUrl("github", " owner/repo ", "My App")).toBe(
+      "nix-app-store://install?github=owner%2Frepo&name=My%20App",
+    );
+    expect(buildHtmlSnippet("url", "<A&B>")).toContain("&lt;A&amp;B&gt;");
+  });
+
   it("builds a custom flake install URL", () => {
     expect(buildProtocolUrl("flake", "github:osbyrne/MacUp", "MacUp")).toBe(
       "nix-app-store://install?flake=github%3Aosbyrne%2FMacUp&name=MacUp",
@@ -111,6 +118,7 @@ describe("EffectUI SSR", () => {
     expect(rendered.html).toContain("or, copy this prompt for your clanker to install it with nix");
     expect(rendered.html).toContain("nix run github:osbyrne/nix-app-store");
     expect(rendered.html).toContain("nix-app-store://install");
+    expect(rendered.html).toContain("GitHub release");
   });
 
   it("renders the /demo page with a silent video placeholder and /publish CTA", async () => {
@@ -134,6 +142,7 @@ describe("EffectUI SSR", () => {
     expect(rendered.html).toContain('href="/publish.md"');
     expect(rendered.html).toContain('href="/llms.txt"');
     expect(rendered.html).toContain("nix-app-store://install");
+    expect(rendered.html).toContain("GitHub release");
     expect(rendered.html).toContain("packages.aarch64-darwin.default");
     expect(rendered.html).toContain("URLSearchParams");
     expect(rendered.html).not.toContain("—");

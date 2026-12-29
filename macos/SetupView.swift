@@ -6,13 +6,6 @@ private final class SettingsViewState: ObservableObject {
     @Published var pathError: String?
     @Published var editIntervalHours: Int = 24
 
-    @Published var linkTargetKind: StoreAppKind = .githubRelease
-    @Published var linkGithubRepo: String = "osbyrne/nix-app-store"
-    @Published var linkFlakeURL: String = "github:osbyrne/nix-app-store"
-    @Published var linkPkgAttr: String = "raycast"
-    @Published var linkAppName: String = "Nix App Store"
-    @Published var generatedURL: String = "nix-app-store://install?github=osbyrne/nix-app-store&name=Nix%20App%20Store"
-    @Published var generatedHTML: String = ""
     @Published var copiedFeedback: String?
     @Published var developerFeedback: String?
 }
@@ -30,7 +23,6 @@ struct SettingsView: View {
 
                     configurationSection
                     ExternalSourcesSection(viewModel: viewModel)
-                    landingPageLinkBuilderSection
                     existingDotfilesSection
                     developerOptionsSection
                         .id("developer-logs")
@@ -74,7 +66,6 @@ struct SettingsView: View {
         }
         .task {
             syncFieldsFromConfig()
-            refreshGeneratedLink()
             viewModel.refreshDmgHandlerStatus()
         }
         .task(id: state.editFlakePath) {
@@ -86,11 +77,6 @@ struct SettingsView: View {
         .onChange(of: viewModel.config) { _, _ in
             syncFieldsFromConfig()
         }
-        .onChange(of: state.linkTargetKind) { _, _ in refreshGeneratedLink() }
-        .onChange(of: state.linkGithubRepo) { _, _ in refreshGeneratedLink() }
-        .onChange(of: state.linkFlakeURL) { _, _ in refreshGeneratedLink() }
-        .onChange(of: state.linkPkgAttr) { _, _ in refreshGeneratedLink() }
-        .onChange(of: state.linkAppName) { _, _ in refreshGeneratedLink() }
     }
 
     private var environmentChecklistSection: some View {
@@ -364,93 +350,6 @@ struct SettingsView: View {
         }
     }
 
-    private var landingPageLinkBuilderSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\"Download with Nix App Store\" Landing Page Link")
-                .font(.headline)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Generate a nix-app-store:// protocol link or HTML button to embed on your app's website.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                PillSegmentedControl(
-                    options: StoreAppKind.linkBuilderCases,
-                    selection: $state.linkTargetKind
-                ) { kind in
-                    switch kind {
-                    case .githubRelease: return "GitHub Release"
-                    case .flake: return "Custom Flake"
-                    case .nixpkgs: return "nixpkgs Package"
-                    case .directDmg: return "Direct DMG"
-                    }
-                }
-
-                HStack {
-                    Text("App Name:")
-                        .frame(width: 90, alignment: .trailing)
-                    TextField("My App", text: $state.linkAppName)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                if state.linkTargetKind == .githubRelease {
-                    HStack {
-                        Text("GitHub Repo:")
-                            .frame(width: 90, alignment: .trailing)
-                        TextField("owner/repo", text: $state.linkGithubRepo)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                } else if state.linkTargetKind == .flake {
-                    HStack {
-                        Text("Flake Ref:")
-                            .frame(width: 90, alignment: .trailing)
-                        TextField("github:owner/repo#package", text: $state.linkFlakeURL)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                } else {
-                    HStack {
-                        Text("Package:")
-                            .frame(width: 90, alignment: .trailing)
-                        TextField("raycast", text: $state.linkPkgAttr)
-                            .textFieldStyle(.roundedBorder)
-                    }
-                }
-
-                Text(state.generatedURL)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
-
-                HStack(spacing: 8) {
-                    Button("Copy nix-app-store:// URL") {
-                        copyToPasteboard(state.generatedURL, label: "Copied URL")
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
-                    Button("Copy HTML Button") {
-                        copyToPasteboard(state.generatedHTML, label: "Copied HTML snippet")
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
-                    Button("Test Link Now") {
-                        if let url = URL(string: state.generatedURL) {
-                            viewModel.handleIncomingURL(url)
-                        }
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-
-                    if let copiedFeedback = state.copiedFeedback {
-                        Text(copiedFeedback)
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    }
-                }
-            }
-            .padding(16)
-            .translucentSurface(cornerRadius: 14)
-        }
-    }
-
     private var existingDotfilesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Existing nix-darwin flakes")
@@ -467,7 +366,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
 
-                Button("Copy Module Snippet") {
+                Button(state.copiedFeedback ?? "Copy module snippet") {
                     copyToPasteboard(viewModel.dotfilesSnippet, label: "Copied Nix module snippet")
                 }
                 .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
@@ -586,24 +485,6 @@ struct SettingsView: View {
     private func syncFieldsFromConfig() {
         state.editFlakePath = viewModel.config.flakePath
         state.editIntervalHours = max(1, viewModel.config.updateCheckIntervalSeconds / 3600)
-    }
-
-    private func refreshGeneratedLink() {
-        let kind = state.linkTargetKind
-        let target: String
-        switch kind {
-        case .githubRelease: target = state.linkGithubRepo
-        case .flake: target = state.linkFlakeURL
-        case .nixpkgs: target = state.linkPkgAttr
-        case .directDmg: target = ""
-        }
-        let name = state.linkAppName
-        Task {
-            if let built = await viewModel.buildInstallLink(kind: kind, target: target, name: name) {
-                state.generatedURL = built.url
-                state.generatedHTML = built.html
-            }
-        }
     }
 
     private func flakePathError() -> String? {

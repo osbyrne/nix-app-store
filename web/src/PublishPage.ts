@@ -3,6 +3,8 @@ import {
   buildHtmlSnippet,
   buildMarkdownSnippet,
   buildProtocolUrl,
+  protocolModes,
+  protocolOptions,
   type ProtocolMode,
 } from "./data";
 import { BookIcon, CheckIcon, CopyIcon, SnowflakeIcon } from "./icons";
@@ -187,26 +189,21 @@ export function renderPublishPage<M>(
         h.p
           .class(sx(styles.docParagraph))
           .children(
-            "Enter your custom flake reference or nixpkgs attribute to generate a percent-encoded URL and ready-to-paste embed snippet.",
+            "Choose a source, enter the app details, then copy the install link or embed code.",
           ),
         h.div.class(sx(styles.protocolWrap)).children(
           h.div.class(sx(styles.protocolCol)).children(
             h.div.class(sx(styles.modeRow)).children(
-              h.button
-                .attr("type", "button")
-                .class(sx(styles.modeBtn, model.protocolMode === "flake" && styles.modeBtnActive))
-                .on("click", handlers.onSelectProtocolMode("flake"))
-                .children("Custom Flake"),
-              h.button
-                .attr("type", "button")
-                .class(
-                  sx(styles.modeBtn, model.protocolMode === "nixpkgs" && styles.modeBtnActive),
-                )
-                .on("click", handlers.onSelectProtocolMode("nixpkgs"))
-                .children("nixpkgs Package"),
+              ...protocolModes.map((mode) =>
+                h.button
+                  .attr("type", "button")
+                  .class(sx(styles.modeBtn, model.protocolMode === mode && styles.modeBtnActive))
+                  .on("click", handlers.onSelectProtocolMode(mode))
+                  .children(protocolOptions[mode].label),
+              ),
             ),
             h.label.class(sx(styles.fieldLabel)).children(
-              model.protocolMode === "flake" ? "Flake Reference" : "nixpkgs Attribute",
+              protocolOptions[model.protocolMode].field,
               h.input
                 .attr("type", "text")
                 .class(sx(styles.fieldInput))
@@ -240,7 +237,7 @@ export function renderPublishPage<M>(
               h.span.class(sx(styles.previewLabel)).children("Live Button Preview"),
               h.a.class(sx(styles.nixBadgeLink)).attr("href", protocolUrl).children(
                 SnowflakeIcon(h, 18),
-                `Install ${model.protocolName.trim() || "App"} with Nix App Store`,
+                `Download ${model.protocolName.trim() || "App"} with Nix App Store`,
               ),
             ),
             h.div.class(sx(styles.codeBlockWrap)).children(

@@ -585,25 +585,6 @@ fn handle_worker_request(line: str) needs { std.sys.Clock, std.sys.Env, std.sys.
         return
     }
 
-    if op == "build_link" {
-        let kind = parse_store_app_kind(jstr(req, "kind")) ?? .GithubRelease
-        let target = jstr(req, "target").trim()
-        let name = jstr(req, "name").trim()
-        let url = match kind {
-            .Nixpkgs => build_nixpkgs_install_url(target, name)
-            .Flake => {
-                let (base, out) = split_flake_reference(target, "")
-                build_flake_install_url(base, out, name)
-            }
-            .GithubRelease => build_github_install_url(target, name)
-            .DirectDmg => ""
-        }
-        let html = build_landing_page_html_snippet(url, if name.is_empty() { "App" } else { name })
-        let data = "{${jstr_field("url", url)},${jstr_field("html", html)}}"
-        emit_worker_ok(op, req_id, "Built install link.", data)
-        return
-    }
-
     if op == "check_store_update" {
         let reply = try { call_store_updater(cfg, "", 0u64)? } catch {
             e => { emit_worker_err(op, req_id, e.message); return }

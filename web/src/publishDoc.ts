@@ -8,6 +8,13 @@ export interface ProtocolParamSpec {
 
 export const PROTOCOL_PARAMS: ReadonlyArray<ProtocolParamSpec> = [
   {
+    name: "github",
+    aliases: "none",
+    required: "Required for GitHub releases",
+    rules: "Use owner/repo for an app distributed through GitHub Releases.",
+    example: "osbyrne/macclean",
+  },
+  {
     name: "flake",
     aliases: "none",
     required: "Required for custom flakes",
@@ -153,6 +160,8 @@ Follow these steps in order:
 
 ### Supported Install URL Forms
 
+- **GitHub release**
+  \`nix-app-store://install?github=owner%2Frepo&name=My%20App\`
 - **Custom flake (default package output)**:
   \`\`\`text
   nix-app-store://install?flake=github%3Aowner%2Frepo&name=My%20App

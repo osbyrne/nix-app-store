@@ -44,10 +44,6 @@ enum StoreAppKind: String, Codable, CaseIterable, Identifiable {
     case directDmg
 
     var id: String { rawValue }
-
-    static var linkBuilderCases: [StoreAppKind] {
-        [.githubRelease, .flake, .nixpkgs]
-    }
 }
 
 struct StoreAppEntry: Codable, Identifiable, Equatable {
@@ -434,11 +430,6 @@ struct ParsedDeepLinkPayload: Codable {
     var kind: String
     var request: InstallRequest?
     var query: String?
-}
-
-struct BuiltInstallLink: Codable {
-    var url: String
-    var html: String
 }
 
 struct StoreUpdateReply: Codable {

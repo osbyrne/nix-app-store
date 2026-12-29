@@ -398,11 +398,3 @@ pub fn build_github_install_url(repo: str, name: str) -> str {
     }
     url
 }
-
-pub fn build_landing_page_html_snippet(install_url: str, app_name: str) -> str {
-    let safe_name = app_name
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    "<a href=\"$install_url\" style=\"display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;background:#5277C3;color:#fff;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-weight:600;text-decoration:none;\">\n  Download $safe_name with Nix App Store\n</a>"
-}

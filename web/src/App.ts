@@ -23,6 +23,8 @@ import {
   formatAppsJson,
   type AppCategory,
   type CatalogApp,
+  protocolModes,
+  protocolOptions,
   type ProtocolMode,
 } from "./data";
 import { renderDemoPage } from "./DemoPage";
@@ -59,7 +61,7 @@ const CategorySchema = Schema.Literals([
   "Utilities",
 ]);
 
-const ProtocolModeSchema = Schema.Literals(["flake", "nixpkgs"]);
+const ProtocolModeSchema = Schema.Literals(protocolModes);
 const SnippetFormatSchema = Schema.Literals(["html", "markdown"]);
 
 const Props = Schema.Struct({
@@ -639,21 +641,16 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
       h.div.class(sx(styles.protocolWrap)).children(
         h.div.class(sx(styles.protocolCol)).children(
           h.div.class(sx(styles.modeRow)).children(
-            h.button
-              .attr("type", "button")
-              .class(sx(styles.modeBtn, model.protocolMode === "flake" && styles.modeBtnActive))
-              .on("click", Message.SelectedProtocolMode({ mode: "flake" }))
-              .children("Custom Flake"),
-            h.button
-              .attr("type", "button")
-              .class(
-                sx(styles.modeBtn, model.protocolMode === "nixpkgs" && styles.modeBtnActive),
-              )
-              .on("click", Message.SelectedProtocolMode({ mode: "nixpkgs" }))
-              .children("nixpkgs Package"),
+            ...protocolModes.map((mode) =>
+              h.button
+                .attr("type", "button")
+                .class(sx(styles.modeBtn, model.protocolMode === mode && styles.modeBtnActive))
+                .on("click", Message.SelectedProtocolMode({ mode }))
+                .children(protocolOptions[mode].label),
+            ),
           ),
           h.label.class(sx(styles.fieldLabel)).children(
-            model.protocolMode === "flake" ? "Flake Reference" : "nixpkgs Attribute",
+            protocolOptions[model.protocolMode].field,
             h.input
               .attr("type", "text")
               .class(sx(styles.fieldInput))
@@ -944,8 +941,8 @@ export const App = Html.component({
     SelectedProtocolMode: ($, { mode }) =>
       $.evolve({
         protocolMode: () => mode,
-        protocolTarget: () => (mode === "flake" ? "github:osbyrne/MacUp" : "raycast"),
-        protocolName: () => (mode === "flake" ? "MacUp" : "Raycast"),
+        protocolTarget: () => protocolOptions[mode].target,
+        protocolName: () => protocolOptions[mode].name,
       }),
     UpdatedProtocolTarget: ($, { value }) => $.evolve({ protocolTarget: () => value }),
     UpdatedProtocolName: ($, { value }) => $.evolve({ protocolName: () => value }),
