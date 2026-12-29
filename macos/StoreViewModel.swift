@@ -491,6 +491,23 @@ final class StoreViewModel: ObservableObject {
         DmgDefaultHandler.openWithDiskImageMounter(inspection.dmgURL)
     }
 
+    private func deleteSourceDmg(atPath path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard url.pathExtension.lowercased() == "dmg",
+              FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            appendLog("Moved \(url.lastPathComponent) to Trash.")
+        } catch {
+            do {
+                try FileManager.default.removeItem(at: url)
+                appendLog("Deleted \(url.lastPathComponent).")
+            } catch {
+                appendLog("Could not delete \(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - App Lookup & Launching
 
     func isInstalled(attr: String) -> Bool {
@@ -1121,6 +1138,9 @@ final class StoreViewModel: ObservableObject {
 
             do {
                 let (state, msg) = try await core.callDecoded(CoreStatePayload.self, op: "install_app", params: params)
+                if let sourceDmgPath = request.sourceDmgPath, !sourceDmgPath.isEmpty {
+                    deleteSourceDmg(atPath: sourceDmgPath)
+                }
                 applyStatePayload(state, initial: false)
                 phase = .succeeded(msg)
                 await NotificationManager.shared.notifyOperationFinished(

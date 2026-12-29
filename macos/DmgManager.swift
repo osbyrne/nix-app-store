@@ -161,6 +161,7 @@ struct DmgInspectionResult: Identifiable {
                 targetSummary: "nixpkgs#\(app.attr)",
                 isThirdParty: false,
                 nixpkgsAttr: app.attr,
+                sourceDmgPath: dmgURL.path,
                 description: app.summary
             )
         case .githubRelease:
@@ -171,6 +172,7 @@ struct DmgInspectionResult: Identifiable {
                 targetSummary: "github:\(repo) (Release)",
                 isThirdParty: true,
                 githubRepo: repo,
+                sourceDmgPath: dmgURL.path,
                 description: "Installed from GitHub Release (\(repo))"
             )
         case .directUrl:
@@ -184,6 +186,7 @@ struct DmgInspectionResult: Identifiable {
                 assetUrl: url,
                 assetSha256: sha256,
                 releaseVersion: version,
+                sourceDmgPath: dmgURL.path,
                 description: "Installed from downloaded .dmg (\(fileName))"
             )
         case .localDmg:
@@ -196,6 +199,7 @@ struct DmgInspectionResult: Identifiable {
                 assetSha256: sha256,
                 releaseVersion: version,
                 localDmgPath: dmgURL.path,
+                sourceDmgPath: dmgURL.path,
                 description: "Installed from local .dmg (\(fileName))"
             )
         }

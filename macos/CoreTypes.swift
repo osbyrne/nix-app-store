@@ -314,6 +314,7 @@ struct InstallRequest: Codable, Identifiable, Equatable {
     var assetSha256: String?
     var releaseVersion: String?
     var localDmgPath: String?
+    var sourceDmgPath: String? = nil
     var description: String?
     var sourceUrl: String?
 
