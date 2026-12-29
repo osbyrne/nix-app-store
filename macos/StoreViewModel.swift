@@ -55,7 +55,7 @@ final class StoreViewModel: ObservableObject {
     @Published var showAdoptHomebrewConfirmation: Bool = false
     @Published var showUninstallHomebrewConfirmation: Bool = false
     @Published var deepLinkError: String?
-    @Published var showDeveloperLogs: Bool = false
+    @Published var pendingScrollToLogs: Bool = false
     @Published var scrollToLogsTrigger: Int = 0
     @Published var scrollToChecklistTrigger: Int = 0
     @Published var pendingScrollToChecklist: Bool = false
@@ -114,7 +114,7 @@ final class StoreViewModel: ObservableObject {
 
     func openLogs() {
         pendingScrollToChecklist = false
-        showDeveloperLogs = true
+        pendingScrollToLogs = true
         isShowingSettings = true
         scrollToLogsTrigger += 1
     }

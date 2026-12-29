@@ -43,6 +43,7 @@ struct SettingsView: View {
             }
             .softScrollEdgeEffects()
             .onChange(of: viewModel.scrollToLogsTrigger) { _, _ in
+                viewModel.pendingScrollToLogs = false
                 withAnimation(.easeOut(duration: 0.25)) {
                     scrollProxy.scrollTo("developer-logs", anchor: .bottom)
                 }
@@ -61,7 +62,8 @@ struct SettingsView: View {
                             scrollProxy.scrollTo("setup-checklist", anchor: .top)
                         }
                     }
-                } else if viewModel.showDeveloperLogs {
+                } else if viewModel.pendingScrollToLogs {
+                    viewModel.pendingScrollToLogs = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                         withAnimation(.easeOut(duration: 0.25)) {
                             scrollProxy.scrollTo("developer-logs", anchor: .bottom)
@@ -304,7 +306,7 @@ struct SettingsView: View {
 
     private var configurationSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Store Configuration")
+            Text("Store configuration")
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 10) {
@@ -330,28 +332,15 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("Check Every:")
+                    Text("Check every")
                         .frame(width: 110, alignment: .trailing)
-                    Menu {
-                        Button("6 hours") { state.editIntervalHours = 6 }
-                        Button("12 hours") { state.editIntervalHours = 12 }
-                        Button("24 hours (Daily)") { state.editIntervalHours = 24 }
-                        Button("7 days") { state.editIntervalHours = 168 }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(intervalLabel(state.editIntervalHours))
-                                .font(.system(size: 13, weight: .semibold))
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.secondary)
+                    Picker("Check every", selection: $state.editIntervalHours) {
+                        ForEach([6, 12, 24, 168], id: \.self) { hours in
+                            Text(intervalLabel(hours)).tag(hours)
                         }
-                        .foregroundColor(.primary.opacity(0.9))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
                     .fixedSize()
                     Spacer()
                 }
@@ -463,9 +452,11 @@ struct SettingsView: View {
     }
 
     private var existingDotfilesSection: some View {
-        DisclosureGroup("Using Nix App Store with an existing nix-darwin dotfiles flake") {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Existing nix-darwin flakes")
+                .font(.headline)
             VStack(alignment: .leading, spacing: 8) {
-                Text("Already manage your Mac with your own nix-darwin flake? Import the Nix App Store darwinModule and point Flake Path above to your dotfiles directory:")
+                Text("Already manage your Mac with your own nix-darwin flake? Import the Nix App Store darwinModule and set the flake path above to your dotfiles directory:")
                     .font(.caption)
                     .foregroundColor(.secondary)
 
@@ -487,7 +478,9 @@ struct SettingsView: View {
     }
 
     private var developerOptionsSection: some View {
-        DisclosureGroup("Developer Options & Logs", isExpanded: $viewModel.showDeveloperLogs) {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Developer logs")
+                .font(.headline)
             VStack(alignment: .leading, spacing: 10) {
                 Text(
                     viewModel.logs.isEmpty
@@ -584,7 +577,7 @@ struct SettingsView: View {
         switch hours {
         case 6: return "6 hours"
         case 12: return "12 hours"
-        case 24: return "24 hours (Daily)"
+        case 24: return "24 hours"
         case 168: return "7 days"
         default: return "\(hours) hours"
         }
