@@ -92,6 +92,7 @@ struct AppsView: View {
             .padding(24)
             .frame(width: 350)
         }
+        .modifier(StoreToolbarModifier(updateCount: visibleUpdateCount, viewModel: viewModel))
         .onReceive(NotificationCenter.default.publisher(for: .focusUnifiedInput)) { _ in
             isInputFocused = true
         }
@@ -471,6 +472,21 @@ struct AppsView: View {
         return result.flakeLockChanged && result.flakeInputUpdates.isEmpty
     }
 
+    private var visibleUpdateCount: Int {
+        let inputs = filteredFlakeInputUpdates
+        let directCount = inputs.filter(\.isDirect).count
+        let shown = directCount == 0 || state.showIndirectFlakeInputs ? inputs.count : directCount
+        return appUpdateCount + shown + (hasLockfileNotice ? 1 : 0)
+    }
+
+    private var needsSingleFlakeAction: Bool {
+        guard viewModel.updatesCount == 0, visibleUpdateCount == 1 else { return false }
+        if hasLockfileNotice { return true }
+        guard let inputs = viewModel.checkResult?.flakeInputUpdates,
+              inputs.count == 1, let input = inputs.first else { return false }
+        return !input.isDirect || input.changeKind == "removed"
+    }
+
     private var hasUpdatesSection: Bool {
         appUpdateCount > 0 || hasLockfileNotice || !filteredFlakeInputUpdates.isEmpty
     }
@@ -570,7 +586,7 @@ struct AppsView: View {
                 Spacer()
                 let isUpdatingAll = viewModel.isActive(targetKey: "update-all")
                 let isQueuedAll = viewModel.isQueued(targetKey: "update-all")
-                if showUpdateAll, viewModel.shouldShowUpdateAll {
+                if showUpdateAll, visibleUpdateCount > 1 || needsSingleFlakeAction {
                     Button {
                         viewModel.updateAll()
                     } label: {
@@ -582,7 +598,7 @@ struct AppsView: View {
                         } else if isQueuedAll {
                             Text("Queued")
                         } else {
-                            Text("Update All")
+                            Text(visibleUpdateCount > 1 ? "Update All" : "Update")
                         }
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))

@@ -9,7 +9,6 @@ struct ContentView: View {
         detailView
             .frame(minWidth: 720, minHeight: 560)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-            .modifier(StoreToolbarModifier(viewModel: viewModel))
             .overlay(alignment: .bottom) {
                 FloatingActivityPill(viewModel: viewModel)
             }
@@ -32,6 +31,7 @@ struct ContentView: View {
     private var detailView: some View {
         if viewModel.isShowingSettings {
             SettingsView(viewModel: viewModel)
+                .modifier(StoreToolbarModifier(updateCount: 0, viewModel: viewModel))
         } else {
             AppsView(viewModel: viewModel)
         }
@@ -84,7 +84,8 @@ struct ContentView: View {
     }
 }
 
-private struct StoreToolbarModifier: ViewModifier {
+struct StoreToolbarModifier: ViewModifier {
+    let updateCount: Int
     @ObservedObject var viewModel: StoreViewModel
 
     func body(content: Content) -> some View {
@@ -121,12 +122,12 @@ private struct StoreToolbarModifier: ViewModifier {
                     .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
                     .help(viewModel.lastCheckedTooltip)
 
-                    if viewModel.shouldShowUpdateAll {
+                    if updateCount > 1 {
                         Button {
                             viewModel.updateAll()
                         } label: {
                             Label(
-                                viewModel.updatesCount > 0 ? "Update All (\(viewModel.updatesCount))" : "Update All",
+                                "Update All (\(updateCount))",
                                 systemImage: "arrow.down.circle.fill"
                             )
                         }
