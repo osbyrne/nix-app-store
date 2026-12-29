@@ -32,6 +32,15 @@ pub fn settings_file_path() -> str needs { std.sys.Env } {
 }
 
 pub fn default_host_name() -> str needs { std.sys.Env, std.sys.Process } {
+    // LocalHostName is the network-safe form of the Mac's computer name.
+    let local = try { run_capturing("/usr/sbin/scutil", ["--get", "LocalHostName"], "", [])? } catch {
+        _ => return short_host_name()
+    }
+    if local.exit_code == 0u8 && !local.stdout.trim().is_empty() { return local.stdout.trim() }
+    short_host_name()
+}
+
+fn short_host_name() -> str needs { std.sys.Env, std.sys.Process } {
     let fallback = "mac"
     let res = try { run_capturing("hostname", ["-s"], "", [])? } catch {
         _ => return fallback
@@ -92,8 +101,6 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.sys.Proce
         if parsed is .Object { .. } {
             let fp = jstr(parsed, "flakePath")
             if !fp.is_empty() { cfg.flake_path = expand_tilde(fp) }
-            let hn = jstr(parsed, "hostName")
-            if !hn.is_empty() { cfg.host_name = hn }
             let nb = jstr(parsed, "nixBin")
             if !nb.is_empty() { cfg.nix_bin = nb }
             let dr = jstr(parsed, "darwinRebuildBin")

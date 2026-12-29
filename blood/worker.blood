@@ -282,8 +282,6 @@ fn config_from_request(req: std.json.Value) -> AppConfig needs { std.sys.Env, st
     if cfg is .Object { .. } {
         let fp = jstr(cfg, "flakePath")
         if !fp.is_empty() { c.flake_path = expand_tilde(fp) }
-        let hn = jstr(cfg, "hostName")
-        if !hn.is_empty() { c.host_name = hn }
         let nb = jstr(cfg, "nixBin")
         if !nb.is_empty() { c.nix_bin = nb }
         let dr = jstr(cfg, "darwinRebuildBin")
@@ -394,7 +392,6 @@ fn encode_local_state_json(
     let f: Vec<str> = [
         "\"config\":${encode_config_json_compact(cfg)}",
         jstr_field("defaultStorePath", default_store_path()),
-        jstr_field("defaultHostName", default_host_name()),
         jstr_field("appVersion", app_version()),
         "\"envStatus\":${encode_env_status_json(env_st)}",
         "\"manifest\":${encode_manifest_json_compact(manifest)}",

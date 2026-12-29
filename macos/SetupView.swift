@@ -3,7 +3,6 @@ import SwiftUI
 
 private final class SettingsViewState: ObservableObject {
     @Published var editFlakePath: String = ""
-    @Published var editHostName: String = ""
     @Published var editAllowUnfree: Bool = true
     @Published var editIntervalHours: Int = 24
 
@@ -315,15 +314,6 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Text("Host Name:")
-                        .frame(width: 110, alignment: .trailing)
-                    TextField("darwinConfigurations host", text: $state.editHostName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 260)
-                    Spacer()
-                }
-
-                HStack {
                     Text("Check Every:")
                         .frame(width: 110, alignment: .trailing)
                     Menu {
@@ -360,13 +350,11 @@ struct SettingsView: View {
                     Spacer()
                     Button("Reset to ~/.config/nix-app-store") {
                         state.editFlakePath = viewModel.defaultStorePath
-                        state.editHostName = viewModel.defaultHostName
                     }
                     .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
                     Button("Save Settings") {
                         var updated = viewModel.config
                         updated.flakePath = state.editFlakePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.hostName = state.editHostName.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.allowUnfree = state.editAllowUnfree
                         updated.updateCheckIntervalSeconds = state.editIntervalHours * 3600
                         viewModel.saveConfig(updated)
@@ -596,7 +584,6 @@ struct SettingsView: View {
 
     private func syncFieldsFromConfig() {
         state.editFlakePath = viewModel.config.flakePath
-        state.editHostName = viewModel.config.hostName
         state.editAllowUnfree = viewModel.config.allowUnfree
         state.editIntervalHours = max(1, viewModel.config.updateCheckIntervalSeconds / 3600)
     }
