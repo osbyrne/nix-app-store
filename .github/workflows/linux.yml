@@ -12,13 +12,6 @@ on:
       - "flake.lock"
       - ".github/workflows/linux.yml"
   pull_request:
-    paths:
-      - "blood/**"
-      - "linux/**"
-      - "nix/blood.nix"
-      - "flake.nix"
-      - "flake.lock"
-      - ".github/workflows/linux.yml"
   workflow_dispatch:
 
 permissions:

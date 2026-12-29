@@ -12,13 +12,6 @@ on:
       - "scripts/blood.sh"
       - ".github/workflows/macos.yml"
   pull_request:
-    paths:
-      - "blood/**"
-      - "macos/**"
-      - "Resources/**"
-      - "VERSION"
-      - "scripts/blood.sh"
-      - ".github/workflows/macos.yml"
   workflow_dispatch:
 
 permissions:
