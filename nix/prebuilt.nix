@@ -5,7 +5,7 @@
   unzip,
 }:
 let
-  version = "0.12.1";
+  version = "0.13.0";
 in
 stdenvNoCC.mkDerivation {
   pname = "nix-app-store";
@@ -13,7 +13,7 @@ stdenvNoCC.mkDerivation {
 
   src = fetchurl {
     url = "https://github.com/osbyrne/nix-app-store/releases/download/v${version}/NixAppStore-${version}-macos-arm64.zip";
-    sha256 = "104dff28132d4c1e0157ea9d97a39af47f05bc3b778aca006131381c081cd6af";
+    sha256 = "42795e08735957070a02336a4884bdf75e6892ec1d9c6d7d4bd5b8fce112581b";
   };
 
   nativeBuildInputs = [ unzip ];
