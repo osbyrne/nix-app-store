@@ -3,7 +3,6 @@ import SwiftUI
 
 private final class SettingsViewState: ObservableObject {
     @Published var editFlakePath: String = ""
-    @Published var editAllowUnfree: Bool = true
     @Published var editIntervalHours: Int = 24
 
     @Published var linkTargetKind: StoreAppKind = .githubRelease
@@ -340,12 +339,6 @@ struct SettingsView: View {
                     Spacer()
                 }
 
-                HStack {
-                    Text("")
-                        .frame(width: 110)
-                    Toggle("Allow unfree macOS apps (Raycast, Obsidian, VS Code, Slack, etc.)", isOn: $state.editAllowUnfree)
-                }
-
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Reset to ~/.config/nix-app-store") {
@@ -355,7 +348,6 @@ struct SettingsView: View {
                     Button("Save Settings") {
                         var updated = viewModel.config
                         updated.flakePath = state.editFlakePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.allowUnfree = state.editAllowUnfree
                         updated.updateCheckIntervalSeconds = state.editIntervalHours * 3600
                         viewModel.saveConfig(updated)
                     }
@@ -584,7 +576,6 @@ struct SettingsView: View {
 
     private func syncFieldsFromConfig() {
         state.editFlakePath = viewModel.config.flakePath
-        state.editAllowUnfree = viewModel.config.allowUnfree
         state.editIntervalHours = max(1, viewModel.config.updateCheckIntervalSeconds / 3600)
     }
 

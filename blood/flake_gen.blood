@@ -7,7 +7,6 @@ pub struct StoreFlakeParameters {
     pub host_name: str
     pub username: str
     pub architecture: str = "aarch64-darwin"
-    pub allow_unfree: bool = true
     pub use_determinate_nix: bool = true
 }
 
@@ -66,7 +65,6 @@ pub fn generate_flake_nix(manifest: StoreManifest, params: StoreFlakeParameters)
     let escaped_host = escape_nix_string(params.host_name)
     let escaped_user = escape_nix_string(params.username)
     let escaped_arch = escape_nix_string(params.architecture)
-    let allow_unfree_str = if params.allow_unfree { "true" } else { "false" }
     let inputs_joined = std.text.join(input_lines, "\n")
 
     let b = std.text.Builder.with_capacity(2048)
@@ -268,7 +266,7 @@ pub fn generate_flake_nix(manifest: StoreManifest, params: StoreFlakeParameters)
     b.push_str("            in\n")
     b.push_str("            {\n")
     b.push_str("$nix_config_block\n\n")
-    b.push_str("              nixpkgs.config.allowUnfree = $allow_unfree_str;\n")
+    b.push_str("              nixpkgs.config.allowUnfree = true;\n")
     b.push_str("              nixpkgs.hostPlatform = system;\n\n")
     b.push_str("              system.primaryUser = \"$escaped_user\";\n")
     b.push_str("              system.stateVersion = 6;\n\n")

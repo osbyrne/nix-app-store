@@ -286,7 +286,6 @@ fn config_from_request(req: std.json.Value) -> AppConfig needs { std.sys.Env, st
         if !nb.is_empty() { c.nix_bin = nb }
         let dr = jstr(cfg, "darwinRebuildBin")
         if !dr.is_empty() { c.darwin_rebuild_bin = dr }
-        c.allow_unfree = jbool(cfg, "allowUnfree", c.allow_unfree)
         let iv = ju64(cfg, "updateCheckIntervalSeconds", c.update_check_interval_seconds)
         if iv > 0 { c.update_check_interval_seconds = iv }
     }

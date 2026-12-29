@@ -312,7 +312,7 @@ pub fn verify_nixpkgs_candidates(
     let nix_list = "[ ${std.text.join(encoded_list, " ")} ]"
     let expr = "pkgs:\nlet\n  lib = pkgs.lib;\n  names = $nix_list;\n  checkOne = attr:\n    let\n      parts = lib.splitString \".\" attr;\n      pkg = lib.attrByPath parts null pkgs;\n      evalRes = builtins.tryEval (\n        if pkg != null && lib.isDerivation pkg && !(pkg.meta.broken or false) && lib.meta.availableOn pkgs.stdenv.hostPlatform pkg then\n          {\n            ok = true;\n            inherit attr;\n            pname = pkg.pname or attr;\n            version = pkg.version or \"\";\n            description = pkg.meta.description or \"\";\n          }\n        else\n          { ok = false; }\n      );\n    in\n    if evalRes.success && evalRes.value.ok then evalRes.value else null;\nin\nbuiltins.filter (x: x != null) (map checkOne names)"
 
-    let extra_env: Vec<(str, str)> = if config.allow_unfree { [("NIXPKGS_ALLOW_UNFREE", "1")] } else { [] }
+    let extra_env: Vec<(str, str)> = [("NIXPKGS_ALLOW_UNFREE", "1")]
     let target = "github:NixOS/nixpkgs/nixpkgs-unstable#legacyPackages.${current_architecture()}"
     let res = try {
         run_capturing(

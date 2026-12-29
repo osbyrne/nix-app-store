@@ -201,7 +201,6 @@ test "flake generator produces Determinate-compatible valid Nix" {
             host_name: "macbook"
             username: "alice"
             architecture: "aarch64-darwin"
-            allow_unfree: true
             use_determinate_nix: true
         }
         let flake = generate_flake_nix(manifest, params)

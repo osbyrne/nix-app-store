@@ -207,7 +207,6 @@ fn write_managed_flake(config: AppConfig, manifest: StoreManifest, is_determinat
         host_name: config.host_name.clone()
         username: current_username()
         architecture: current_architecture()
-        allow_unfree: config.allow_unfree
         use_determinate_nix: is_determinate
     }
     let content = generate_flake_nix(manifest, params)

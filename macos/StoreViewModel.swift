@@ -274,7 +274,6 @@ final class StoreViewModel: ObservableObject {
             "flakePath": c.flakePath,
             "nixBin": c.nixBin,
             "darwinRebuildBin": c.darwinRebuildBin,
-            "allowUnfree": c.allowUnfree,
             "updateCheckIntervalSeconds": c.updateCheckIntervalSeconds
         ]
     }

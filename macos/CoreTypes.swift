@@ -12,7 +12,6 @@ struct AppConfig: Codable, Equatable {
     var hostName: String = "mac"
     var nixBin: String = "/nix/var/nix/profiles/default/bin/nix"
     var darwinRebuildBin: String = "/run/current-system/sw/bin/darwin-rebuild"
-    var allowUnfree: Bool = true
     var updateCheckIntervalSeconds: Int = 86400
 
     var flakeDirectoryURL: URL {

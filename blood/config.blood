@@ -6,7 +6,6 @@ pub struct AppConfig {
     pub host_name: str
     pub nix_bin: str = "/nix/var/nix/profiles/default/bin/nix"
     pub darwin_rebuild_bin: str = "/run/current-system/sw/bin/darwin-rebuild"
-    pub allow_unfree: bool = true
     pub update_check_interval_seconds: u64 = 86400u64
 }
 
@@ -65,8 +64,7 @@ pub fn config_lock_file(c: AppConfig) -> str {
 }
 
 pub fn encode_config_json_compact(c: AppConfig) -> str {
-    let unfree = if c.allow_unfree { "true" } else { "false" }
-    "{\"allowUnfree\":$unfree,\"darwinRebuildBin\":${std.json.encode(c.darwin_rebuild_bin)},\"flakePath\":${std.json.encode(c.flake_path)},\"hostName\":${std.json.encode(c.host_name)},\"nixBin\":${std.json.encode(c.nix_bin)},\"updateCheckIntervalSeconds\":${c.update_check_interval_seconds}}"
+    "{\"darwinRebuildBin\":${std.json.encode(c.darwin_rebuild_bin)},\"flakePath\":${std.json.encode(c.flake_path)},\"hostName\":${std.json.encode(c.host_name)},\"nixBin\":${std.json.encode(c.nix_bin)},\"updateCheckIntervalSeconds\":${c.update_check_interval_seconds}}"
 }
 
 pub fn encode_config_json(c: AppConfig) -> str {
@@ -105,7 +103,6 @@ pub fn load_config() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.sys.Proce
             if !nb.is_empty() { cfg.nix_bin = nb }
             let dr = jstr(parsed, "darwinRebuildBin")
             if !dr.is_empty() { cfg.darwin_rebuild_bin = dr }
-            cfg.allow_unfree = jbool(parsed, "allowUnfree", true)
             let interval = ju64(parsed, "updateCheckIntervalSeconds", 86400u64)
             cfg.update_check_interval_seconds = if interval > 0 { interval } else { 86400u64 }
         }

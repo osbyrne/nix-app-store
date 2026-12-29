@@ -31,10 +31,10 @@ pub fn search_nixpkgs(
 ) -> Vec<CatalogApp> needs { std.sys.Env, std.sys.Process } fails { OpError } {
     let trimmed = query.trim()
     if trimmed.is_empty() { return [] }
-    let extra_env: Vec<(str, str)> = if config.allow_unfree { [("NIXPKGS_ALLOW_UNFREE", "1")] } else { [] }
+    let extra_env: Vec<(str, str)> = [("NIXPKGS_ALLOW_UNFREE", "1")]
     let res = run_capturing(
         config.nix_bin,
-        ["--extra-experimental-features", "nix-command flakes", "search", "--json", "github:NixOS/nixpkgs/nixpkgs-unstable", trimmed.clone()],
+        ["--extra-experimental-features", "nix-command flakes", "search", "--impure", "--json", "github:NixOS/nixpkgs/nixpkgs-unstable", trimmed.clone()],
         "",
         extra_env,
     )?
