@@ -570,7 +570,7 @@ struct AppsView: View {
                 Spacer()
                 let isUpdatingAll = viewModel.isActive(targetKey: "update-all")
                 let isQueuedAll = viewModel.isQueued(targetKey: "update-all")
-                if showUpdateAll, viewModel.checkResult?.hasAnyUpdate == true {
+                if showUpdateAll, viewModel.shouldShowUpdateAll {
                     Button {
                         viewModel.updateAll()
                     } label: {

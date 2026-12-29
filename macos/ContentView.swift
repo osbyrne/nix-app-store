@@ -121,13 +121,9 @@ private struct StoreToolbarModifier: ViewModifier {
                     .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
                     .help(viewModel.lastCheckedTooltip)
 
-                    if viewModel.hasAnyUpdate {
+                    if viewModel.shouldShowUpdateAll {
                         Button {
-                            if viewModel.storeUpdate.hasPendingGithubUpdate && (viewModel.checkResult?.hasAnyUpdate != true) {
-                                viewModel.applyStoreUpdate()
-                            } else {
-                                viewModel.updateAll()
-                            }
+                            viewModel.updateAll()
                         } label: {
                             Label(
                                 viewModel.updatesCount > 0 ? "Update All (\(viewModel.updatesCount))" : "Update All",

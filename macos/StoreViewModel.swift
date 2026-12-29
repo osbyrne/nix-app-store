@@ -177,6 +177,11 @@ final class StoreViewModel: ObservableObject {
         (checkResult?.hasAnyUpdate ?? false) || storeUpdate.hasPendingGithubUpdate
     }
 
+    var shouldShowUpdateAll: Bool {
+        // Keep the bulk action available for flake-only updates.
+        hasAnyUpdate && updatesCount != 1
+    }
+
     var formattedLogs: String {
         logs.joined(separator: "\n")
     }
