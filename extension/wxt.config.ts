@@ -8,6 +8,12 @@ export default defineConfig({
       "Shows a 1-click Download with Nix App Store popup on macOS app landing pages and GitHub repositories.",
     permissions: ["storage", "tabs"],
     host_permissions: ["https://api.github.com/*"],
+    web_accessible_resources: [
+      {
+        resources: ["icon/48.png"],
+        matches: ["https://*/*", "http://*/*"],
+      },
+    ],
     icons: {
       16: "icon/16.png",
       32: "icon/32.png",

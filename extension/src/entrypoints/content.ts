@@ -116,7 +116,7 @@ export default defineContentScript({
         onMount(container) {
           const mountLayer = BrowserHost.mount(
             FloatingCard,
-            { detection, logoUrl: scan.appLogoUrl },
+            { detection },
             container,
             { head: false },
           );

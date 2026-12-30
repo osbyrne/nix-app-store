@@ -145,6 +145,20 @@ export const styles = stylex.create({
       [dark]: "rgba(59, 130, 246, 0.2)",
     },
   },
+  actionRow: {
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1fr) auto",
+    alignItems: "center",
+    gap: "8px",
+    marginBottom: "10px",
+  },
+  sourcePath: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: "11.5px",
+  },
   sourceRow: {
     display: "flex",
     alignItems: "center",
@@ -265,17 +279,7 @@ export const styles = stylex.create({
   },
   footerRow: {
     display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-    marginTop: "10px",
-    paddingTop: "8px",
-    borderTopWidth: "1px",
-    borderTopStyle: "solid",
-    borderTopColor: {
-      default: "rgba(18, 21, 36, 0.08)",
-      [dark]: "rgba(244, 246, 255, 0.1)",
-    },
+    justifyContent: "center",
   },
   muteBtn: {
     appearance: "none",

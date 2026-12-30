@@ -12,19 +12,16 @@ import { muteHost } from "../lib/storage";
 import {
   CheckIcon,
   CloseIcon,
-  DownloadIcon,
   SearchIcon,
 } from "./icons";
 import { styles, sx } from "./sx";
 
 const Props = Schema.Struct({
   detection: DetectionResultSchema,
-  logoUrl: Schema.NullOr(Schema.String),
 });
 
 const Model = Schema.Struct({
   detection: DetectionResultSchema,
-  logoUrl: Schema.NullOr(Schema.String),
   selectedIndex: Schema.Number,
   dismissed: Schema.Boolean,
   opened: Schema.Boolean,
@@ -70,7 +67,6 @@ export const FloatingCard = Html.component({
   init: ($) =>
     $.set({
       detection: $.props.detection,
-      logoUrl: $.props.logoUrl,
       selectedIndex: 0,
       dismissed: false,
       opened: false,
@@ -120,7 +116,24 @@ export const FloatingCard = Html.component({
       .attr("aria-label", `Install ${model.detection.appName} with Nix App Store`)
       .children(
         h.div.class(sx(styles.floatingCard)).children(
-          h.div.class(sx(styles.headerRow)).children(
+          h.div.class(sx(styles.actionRow)).children(
+            h.button
+              .class(sx(styles.primaryBtn, model.opened && styles.primaryBtnOpened))
+              .attr("type", "button")
+              .on("click", Message.ClickedInstall())
+              .children(
+                model.opened
+                  ? CheckIcon(h, 15)
+                  : isSearch
+                    ? SearchIcon(h, 15)
+                    : h.img
+                        .class(sx(styles.buttonLogo))
+                        .attr("src", browser.runtime.getURL("/icon/48.png"))
+                        .attr("alt", ""),
+                model.opened
+                  ? "Opening Nix App Store…"
+                  : actionLabelForOption(active),
+              ),
             h.button
               .class(sx(styles.iconBtn))
               .attr("type", "button")
@@ -131,12 +144,13 @@ export const FloatingCard = Html.component({
           ),
 
           h.div.class(sx(styles.sourceRow)).children(
-            h.span.class(sx(styles.sourceLabel)).children("Source:"),
+            h.span.class(sx(styles.sourceLabel)).children("source:"),
             h.span.class(sx(styles.badge)).children(active.badge),
+            h.code
+              .class(sx(styles.sourcePath))
+              .attr("title", formatInstallCommand(active))
+              .children(active.target),
           ),
-          h.code
-            .class(sx(styles.targetPill))
-            .children(formatInstallCommand(active)),
 
           options.length > 1
             ? h.div.class(sx(styles.optionTabs)).children(
@@ -154,28 +168,6 @@ export const FloatingCard = Html.component({
                 ),
               )
             : "",
-
-          h.button
-            .class(
-              sx(styles.primaryBtn, model.opened && styles.primaryBtnOpened),
-            )
-            .attr("type", "button")
-            .on("click", Message.ClickedInstall())
-            .children(
-              model.opened
-                ? CheckIcon(h, 15)
-                : isSearch
-                  ? SearchIcon(h, 15)
-                  : model.logoUrl
-                    ? h.img
-                        .class(sx(styles.buttonLogo))
-                        .attr("src", model.logoUrl)
-                        .attr("alt", `${model.detection.appName} logo`)
-                    : DownloadIcon(h, 15),
-              model.opened
-                ? "Opening Nix App Store…"
-                : actionLabelForOption(active),
-            ),
 
           h.div.class(sx(styles.footerRow)).children(
             h.button
