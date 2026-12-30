@@ -1,0 +1,31 @@
+{
+  "name": "nix-app-store-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "styles": "bun scripts/compile-styles.ts",
+    "prepare": "bun run styles && wxt prepare",
+    "dev": "bun run styles && wxt",
+    "dev:firefox": "bun run styles && wxt -b firefox",
+    "typecheck": "bun run styles && wxt prepare && tsrs --noEmit",
+    "test": "bun run styles && bun test",
+    "build": "bun run typecheck && wxt build",
+    "build:firefox": "bun run typecheck && wxt build -b firefox",
+    "zip": "bun run styles && wxt zip",
+    "zip:firefox": "bun run styles && wxt zip -b firefox"
+  },
+  "dependencies": {
+    "@stylexjs/stylex": "^0.19.2",
+    "effect": "^4.2.2"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@stylexjs/babel-plugin": "^0.19.2",
+    "@types/babel__core": "^7.20.5",
+    "@types/bun": "^1.5.0",
+    "tsrs": "^7.1.0",
+    "wxt": "^0.21.5"
+  },
+  "packageManager": "bun@1.4.5"
+}
