@@ -63,7 +63,7 @@ jobs:
         run: bash scripts/sign-release-ci.sh
 
       - name: Sign release assets with Ed25519
-        uses: osbyrne/mac-app-updater@5fa5fd76d14abc494c842c668937f84d58614c05
+        uses: osbyrne/app-updater@bb350b088947a13c4bdb0439d22f3ca5a969d83e
         env:
           MAC_APP_UPDATE_KEY: ${{ secrets.MAC_APP_UPDATE_KEY }}
         with:
