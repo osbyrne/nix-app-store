@@ -293,5 +293,6 @@ export const LLMS_TXT = `# Nix App Store
 - [Publish & Embed Guide (HTML)](https://nixappstore.osbyrne.workers.dev/publish): Interactive web tutorial with live nix-app-store:// link generator, validation rules, and copyable HTML/React/Markdown snippets.
 - [Demo](https://nixappstore.osbyrne.workers.dev/demo): Silent video demo of installing a macOS app with Nix App Store.
 - [Landing Page](https://nixappstore.osbyrne.workers.dev/): Overview, macOS DMG download, native app screenshots, and nix-darwin dotfiles module instructions.
+- [Chrome Extension Privacy Policy](https://nixappstore.osbyrne.workers.dev/privacy): Privacy policy for the Nix App Store Chrome Extension.
 - [GitHub Repository](https://github.com/osbyrne/nix-app-store): Blood macOS application source, blood/url_scheme.blood protocol parser, and flake.nix.
 `;

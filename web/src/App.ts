@@ -2,9 +2,11 @@ import { Effect, Schema } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
+  CHROME_EXTENSION_URL,
   CLANKER_INSTALL_PROMPT,
   DARWIN_MODULE_SNIPPET,
   DEFAULT_DMG_DOWNLOAD_URL,
+  EXTENSION_BAR_DISMISSED_STORAGE_KEY,
   FAQ_ITEMS,
   FEATURES,
   LATEST_RELEASE_API_URL,
@@ -23,6 +25,8 @@ import { renderDemoPage } from "./DemoPage";
 import {
   ArrowRightIcon,
   CheckIcon,
+  ChromeIcon,
+  CloseIcon,
   CopyIcon,
   DownloadIcon,
   LayersIcon,
@@ -30,6 +34,8 @@ import {
   SnowflakeIcon,
   TerminalIcon,
 } from "./icons";
+import { AttachExtensionTagPhysics } from "./extensionTagMount";
+import { renderPrivacyPage } from "./PrivacyPage";
 import { renderPublishPage } from "./PublishPage";
 import {
   ROUTE_META,
@@ -56,6 +62,7 @@ const Model = Schema.Struct({
   snippetFormat: SnippetFormatSchema,
   latestReleaseVersion: Schema.NullOr(Schema.String),
   latestDmgName: Schema.NullOr(Schema.String),
+  extensionBarDismissed: Schema.Boolean,
 });
 
 type AppModel = typeof Model.Type;
@@ -77,6 +84,8 @@ const Message = UiSchema.TaggedEnum({
     dmgName: Schema.NullOr(Schema.String),
   },
   FailedLatestRelease: {},
+  DismissedExtensionBar: {},
+  SyncedExtensionBarDismissed: { dismissed: Schema.Boolean },
 });
 
 type AppMessage = typeof Message.Type;
@@ -169,6 +178,45 @@ const FetchLatestRelease = Command.make("FetchLatestRelease", {}, () => {
     }),
   );
 });
+
+const PersistExtensionBarDismissal = Command.make(
+  "PersistExtensionBarDismissal",
+  {},
+  () =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(EXTENSION_BAR_DISMISSED_STORAGE_KEY, "1");
+        } catch {
+          // Storage can be unavailable in private browsing; dismissal still applies.
+        }
+      }
+      return Component.noop;
+    }),
+);
+
+const ExtensionBarDismissalSubscription = Subscription.direct<null, AppMessage>(
+  "extension-bar-dismissal",
+  undefined,
+  null,
+  (_context, controls) => {
+    if (typeof window === "undefined") {
+      return () => {};
+    }
+    return {
+      start: () => {
+        try {
+          if (window.localStorage.getItem(EXTENSION_BAR_DISMISSED_STORAGE_KEY) === "1") {
+            controls.emit(Message.SyncedExtensionBarDismissed({ dismissed: true }));
+          }
+        } catch {
+          // Ignore storage errors and leave the mobile top bar visible.
+        }
+      },
+      close: () => {},
+    };
+  },
+);
 
 const PopStateSubscription = Subscription.direct<null, AppMessage>(
   "browser-popstate",
@@ -560,8 +608,9 @@ export const App = Html.component({
       snippetFormat: "html" as const,
       latestReleaseVersion: null,
       latestDmgName: null,
+      extensionBarDismissed: false,
     }).run(FetchLatestRelease.make({})),
-  subscriptions: () => [PopStateSubscription],
+  subscriptions: () => [PopStateSubscription, ExtensionBarDismissalSubscription],
   update: {
     NavigatedToRoute: ($, { route }) =>
       $.evolve({
@@ -590,6 +639,14 @@ export const App = Html.component({
         latestDmgName: () => dmgName,
       }),
     FailedLatestRelease: ($) => $.model,
+    DismissedExtensionBar: ($) =>
+      $.evolve({ extensionBarDismissed: () => true }).run(
+        PersistExtensionBarDismissal.make({}),
+      ),
+    SyncedExtensionBarDismissed: ($, { dismissed }) =>
+      dismissed && !$.model.extensionBarDismissed
+        ? $.evolve({ extensionBarDismissed: () => true })
+        : $.model,
   },
   view: (h, model) => {
     const navRouteHandler = (route: AppRoute) =>
@@ -616,12 +673,50 @@ export const App = Html.component({
               onUpdateProtocolName: (value) => Message.UpdatedProtocolName({ value }),
               onSelectSnippetFormat: (format) => Message.SelectedSnippetFormat({ format }),
             })
-          : renderHomePage(h, model);
+          : model.currentRoute === "privacy"
+            ? renderPrivacyPage(h)
+            : renderHomePage(h, model);
+
+    const isHome = model.currentRoute === "home";
 
     return h.div.class(sx(styles.root)).children(
       h.div.class(sx(styles.sky)).attr("aria-hidden", "true"),
 
-      h.header.class(sx(styles.header)).children(
+      /* Mobile-only dismissible Chrome Extension top bar (takes layout space) */
+      isHome && !model.extensionBarDismissed
+        ? h.div.class(sx(styles.extensionTopBar)).children(
+            h.div.class(sx(styles.extensionTopBarInner)).children(
+              h.span
+                .class(sx(styles.extensionTopBarIcon))
+                .attr("aria-hidden", "true")
+                .children(ChromeIcon(h, 18)),
+              h.span.class(sx(styles.extensionTopBarCopy)).children(
+                h.span
+                  .class(sx(styles.extensionTopBarTitle))
+                  .children("Download our Chrome Extension"),
+                h.span
+                  .class(sx(styles.extensionTopBarSub))
+                  .children("1-click installs from any site"),
+              ),
+              h.a
+                .class(sx(styles.link, styles.extensionTopBarCta))
+                .attrs({
+                  href: CHROME_EXTENSION_URL,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                })
+                .children("Get"),
+              h.button
+                .attr("type", "button")
+                .attr("aria-label", "Dismiss Chrome extension banner")
+                .class(sx(styles.extensionTopBarClose))
+                .on("click", Message.DismissedExtensionBar())
+                .children(CloseIcon(h, 16)),
+            ),
+          )
+        : "",
+
+      h.header.class(sx(styles.header, isHome && styles.headerWithHanger)).children(
         h.a
           .class(sx(styles.link, styles.brand))
           .attr("href", "/")
@@ -670,6 +765,43 @@ export const App = Html.component({
         ),
       ),
 
+      /* Desktop-only hanging physics tag */
+      isHome
+        ? h.div.class(sx(styles.extensionLayer)).children(
+            h.a
+              .class(sx(styles.link, styles.extensionHanger, marker))
+              .attrs({
+                href: CHROME_EXTENSION_URL,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                draggable: "false",
+                "aria-label": "Download our Chrome Extension for Nix App Store",
+              })
+              .onMount(AttachExtensionTagPhysics({}))
+              .children(
+                h.span.class(sx(styles.extensionCord)).attr("aria-hidden", "true"),
+                h.span.class(sx(styles.extensionTag)).children(
+                  h.span.class(sx(styles.extensionEyelet)).attr("aria-hidden", "true"),
+                  h.span.class(sx(styles.extensionTagTop)).children(
+                    h.span
+                      .class(sx(styles.extensionIconRing))
+                      .attr("aria-hidden", "true")
+                      .children(ChromeIcon(h, 20)),
+                    h.span.class(sx(styles.extensionTagBadge)).children("New"),
+                  ),
+                  h.span.class(sx(styles.extensionCopy)).children(
+                    h.span
+                      .class(sx(styles.extensionTagTitle))
+                      .children("Download our Chrome Extension"),
+                    h.span
+                      .class(sx(styles.extensionTagSub))
+                      .children("1-click installs from any site ↗"),
+                  ),
+                ),
+              ),
+          )
+        : "",
+
       mainContent,
 
 
@@ -696,10 +828,23 @@ export const App = Html.component({
             ),
           " with care",
         ),
-        h.a
-          .class(sx(styles.link, styles.navLink))
-          .attrs({ href: REPO_URL, target: "_blank", rel: "noopener noreferrer" })
-          .children("GitHub ↗"),
+        h.div.class(sx(styles.footerLinks)).children(
+          h.a
+            .class(
+              sx(
+                styles.link,
+                styles.navLink,
+                model.currentRoute === "privacy" && styles.navLinkActive,
+              ),
+            )
+            .attr("href", "/privacy")
+            .on("click", navRouteHandler("privacy"), { preventDefault: true })
+            .children("Privacy Policy"),
+          h.a
+            .class(sx(styles.link, styles.navLink))
+            .attrs({ href: REPO_URL, target: "_blank", rel: "noopener noreferrer" })
+            .children("GitHub ↗"),
+        ),
       ),
     );
   },

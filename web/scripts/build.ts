@@ -34,6 +34,7 @@ const routesToPrerender: ReadonlyArray<{
   { route: "home", outFile: "dist/index.html" },
   { route: "demo", outFile: "dist/demo/index.html" },
   { route: "publish", outFile: "dist/publish/index.html" },
+  { route: "privacy", outFile: "dist/privacy/index.html" },
 ];
 
 for (const { route, outFile } of routesToPrerender) {

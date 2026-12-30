@@ -48,6 +48,10 @@ export const FAQ_ITEMS = [
 export const NIX_RUN_CMD = "nix run github:osbyrne/nix-app-store";
 export const NIX_BUILD_CMD = "nix build github:osbyrne/nix-app-store";
 export const REPO_URL = "https://github.com/osbyrne/nix-app-store";
+// Update to the Chrome Web Store listing URL once published.
+export const CHROME_EXTENSION_URL = `${REPO_URL}/tree/main/extension`;
+export const EXTENSION_BAR_DISMISSED_STORAGE_KEY =
+  "nix-app-store:chrome-extension-top-bar-dismissed";
 export const CLANKER_INSTALL_PROMPT = `Install Nix App Store (github:osbyrne/nix-app-store) on this Mac using idiomatic Nix:
 
 1. Check if I already have a nix-darwin flake (for example in ~/dotfiles, ~/.config/nix-darwin, or /etc/nix-darwin).

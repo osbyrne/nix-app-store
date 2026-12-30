@@ -227,3 +227,44 @@ export const BookIcon = <M>(h: Html.H<M>, size = 16) =>
     .children(
       h.path.attr("d", "M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"),
     );
+
+export const CloseIcon = <M>(h: Html.H<M>, size = 16) =>
+  h.svg
+    .attrs({
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2.1",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(h.path.attr("d", "M6 6l12 12M18 6 6 18"));
+
+export const ChromeIcon = <M>(h: Html.H<M>, size = 22) =>
+  h.svg
+    .attrs({
+      width: String(size),
+      height: String(size),
+      viewBox: "0 0 24 24",
+      fill: "none",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.path.attrs({
+        d: "M12 2a10 10 0 0 1 8.95 5.5H12a4.5 4.5 0 0 0-3.9 2.25L4.7 3.88A9.96 9.96 0 0 1 12 2Z",
+        fill: "#EA4335",
+      }),
+      h.path.attrs({
+        d: "M12 7.5h8.95A10 10 0 0 1 11.4 21.98l4.5-7.79A4.5 4.5 0 0 0 12 7.5Z",
+        fill: "#FBBC05",
+      }),
+      h.path.attrs({
+        d: "M4.7 3.88 8.1 9.75a4.5 4.5 0 0 0 7.8 4.44l-4.5 7.79A10 10 0 0 1 4.7 3.88Z",
+        fill: "#34A853",
+      }),
+      h.circle.attrs({ cx: "12", cy: "12", r: "4.6", fill: "#FFFFFF" }),
+      h.circle.attrs({ cx: "12", cy: "12", r: "3.5", fill: "#4285F4" }),
+    );

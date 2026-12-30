@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-export const RouteSchema = Schema.Literals(["home", "demo", "publish"]);
+export const RouteSchema = Schema.Literals(["home", "demo", "publish", "privacy"]);
 export type AppRoute = typeof RouteSchema.Type;
 
 export function routeFromPathname(pathname: string): AppRoute {
@@ -10,6 +10,9 @@ export function routeFromPathname(pathname: string): AppRoute {
   }
   if (normalized === "/publish") {
     return "publish";
+  }
+  if (normalized === "/privacy") {
+    return "privacy";
   }
   return "home";
 }
@@ -22,6 +25,8 @@ export function pathnameForRoute(route: AppRoute): string {
       return "/demo";
     case "publish":
       return "/publish";
+    case "privacy":
+      return "/privacy";
   }
 }
 
@@ -61,5 +66,13 @@ export const ROUTE_META: Record<AppRoute, RouteMeta> = {
       "Developer and LLM-readable guide to adding an Install with Nix App Store button and nix-app-store:// protocol link to any macOS app landing page, README, or Nix flake.",
     canonicalUrl: `${SITE_ORIGIN}/publish`,
     alternateMarkdown: "/publish.md",
+  },
+  privacy: {
+    route: "privacy",
+    path: "/privacy",
+    title: "Privacy Policy · Nix App Store Chrome Extension",
+    description:
+      "Privacy policy for the Nix App Store Chrome Extension explaining local page detection, browser storage, and read-only GitHub API requests.",
+    canonicalUrl: `${SITE_ORIGIN}/privacy`,
   },
 };

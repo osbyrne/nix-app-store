@@ -2,6 +2,8 @@ import * as stylex from "@stylexjs/stylex";
 
 const mobile = "@media (max-width: 720px)";
 const compactMobile = "@media (max-width: 380px)";
+const midDesktop = "@media (max-width: 1540px) and (min-width: 721px)";
+const compactDesktop = "@media (max-width: 960px) and (min-width: 721px)";
 const dark = "@media (prefers-color-scheme: dark)";
 const desktopMotion =
   "@media (prefers-reduced-motion: no-preference) and (min-width: 721px)";
@@ -77,12 +79,35 @@ export const styles = stylex.create({
     width: "100%",
     maxWidth: "1120px",
     margin: "0 auto",
-    padding: {
+    paddingTop: {
       default: "24px",
       [mobile]: "16px",
-      [compactMobile]: "14px 12px",
+      [compactMobile]: "14px",
+    },
+    paddingBottom: {
+      default: "24px",
+      [mobile]: "16px",
+      [compactMobile]: "14px",
+    },
+    paddingLeft: {
+      default: "24px",
+      [mobile]: "16px",
+      [compactMobile]: "12px",
+    },
+    paddingRight: {
+      default: "24px",
+      [mobile]: "16px",
+      [compactMobile]: "12px",
     },
     boxSizing: "border-box",
+  },
+  headerWithHanger: {
+    paddingRight: {
+      default: "24px",
+      [midDesktop]: "236px",
+      [mobile]: "16px",
+      [compactMobile]: "12px",
+    },
   },
   brand: {
     display: "inline-flex",
@@ -131,6 +156,7 @@ export const styles = stylex.create({
     flexWrap: "wrap",
     gap: {
       default: "26px",
+      [compactDesktop]: "16px",
       [mobile]: "12px",
       [compactMobile]: "9px",
     },
@@ -162,6 +188,331 @@ export const styles = stylex.create({
       default: "inline",
       [mobile]: "none",
     },
+  },
+
+  /* Playful hanging Chrome Extension tag (desktop physics layer) */
+  extensionLayer: {
+    position: "fixed",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 20,
+    pointerEvents: "none",
+    display: {
+      default: "block",
+      [mobile]: "none",
+    },
+  },
+  extensionHanger: {
+    position: "absolute",
+    top: "16px",
+    right: "clamp(16px, 2.2vw, 32px)",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    width: "194px",
+    maxWidth: "none",
+    margin: "0",
+    pointerEvents: "auto",
+    cursor: {
+      default: "grab",
+      ":active": "grabbing",
+    },
+    touchAction: "none",
+    userSelect: "none",
+    WebkitUserSelect: "none",
+    WebkitUserDrag: "none",
+    outlineOffset: "4px",
+    willChange: "transform",
+  },
+  extensionCord: {
+    display: "block",
+    position: "absolute",
+    top: "-16px",
+    left: "50%",
+    width: "2px",
+    height: "28px",
+    transform: "translateX(-50%)",
+    transformOrigin: "50% 0%",
+    zIndex: 0,
+    pointerEvents: "none",
+    margin: "0",
+    borderRadius: "0 0 999px 999px",
+    backgroundImage: {
+      default: "linear-gradient(180deg, rgba(37, 99, 235, 0.35), rgba(37, 99, 235, 0.9))",
+      [dark]: "linear-gradient(180deg, rgba(126, 186, 228, 0.35), rgba(147, 197, 253, 0.95))",
+    },
+  },
+  extensionTag: {
+    position: "relative",
+    zIndex: 1,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: "8px",
+    width: "100%",
+    paddingTop: "22px",
+    paddingBottom: "13px",
+    paddingLeft: "14px",
+    paddingRight: "14px",
+    borderRadius: "16px",
+    backgroundColor: {
+      default: "rgba(255, 255, 255, 0.92)",
+      [dark]: "rgba(18, 25, 48, 0.92)",
+      [stylex.when.ancestor(":hover")]: {
+        default: "#ffffff",
+        [dark]: "rgba(24, 34, 66, 0.98)",
+      },
+    },
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: {
+      default: "rgba(37, 99, 235, 0.22)",
+      [dark]: "rgba(126, 186, 228, 0.28)",
+      [stylex.when.ancestor(":hover")]: {
+        default: "rgba(37, 99, 235, 0.45)",
+        [dark]: "rgba(147, 197, 253, 0.55)",
+      },
+    },
+    backdropFilter: "blur(16px)",
+    boxShadow: {
+      default: "0 14px 30px -10px rgba(24, 52, 140, 0.26), 0 2px 6px rgba(15, 23, 42, 0.08)",
+      [dark]: "0 16px 34px -10px rgba(0, 0, 0, 0.65)",
+      [stylex.when.ancestor(":hover")]: {
+        default: "0 18px 36px -10px rgba(37, 99, 235, 0.36), 0 4px 10px rgba(15, 23, 42, 0.1)",
+        [dark]: "0 20px 40px -10px rgba(37, 99, 235, 0.45)",
+      },
+    },
+    transform: {
+      default: "none",
+      [stylex.when.ancestor(":hover")]: "scale(1.03)",
+      [stylex.when.ancestor(":focus-visible")]: "scale(1.03)",
+    },
+    transition:
+      "transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease",
+    boxSizing: "border-box",
+  },
+  extensionEyelet: {
+    display: "block",
+    position: "absolute",
+    top: "7px",
+    left: "50%",
+    transform: "translateX(-50%)",
+    width: "10px",
+    height: "10px",
+    borderRadius: "50%",
+    backgroundColor: {
+      default: "#dbeafe",
+      [dark]: "#0b1020",
+    },
+    borderWidth: 2,
+    borderStyle: "solid",
+    borderColor: {
+      default: "rgba(37, 99, 235, 0.45)",
+      [dark]: "rgba(147, 197, 253, 0.55)",
+    },
+    boxShadow: "inset 0 1px 2px rgba(15, 23, 42, 0.25)",
+    boxSizing: "border-box",
+  },
+  extensionTagTop: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
+    width: "100%",
+    flexShrink: 0,
+  },
+  extensionIconRing: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "30px",
+    height: "30px",
+    borderRadius: "50%",
+    backgroundColor: {
+      default: "#f4f7ff",
+      [dark]: "#ffffff",
+    },
+    boxShadow: "0 2px 6px rgba(15, 23, 42, 0.12)",
+    flexShrink: 0,
+  },
+  extensionTagBadge: {
+    display: "inline-flex",
+    alignItems: "center",
+    padding: "2px 7px",
+    borderRadius: "999px",
+    fontSize: "10px",
+    fontWeight: 700,
+    letterSpacing: "0.05em",
+    textTransform: "uppercase",
+    backgroundColor: {
+      default: "#e8f0ff",
+      [dark]: "#1d315e",
+    },
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#9cc3ff",
+    },
+  },
+  extensionCopy: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "3px",
+    minWidth: 0,
+    textAlign: "left",
+  },
+  extensionTagTitle: {
+    fontSize: "13.5px",
+    fontWeight: 650,
+    lineHeight: 1.24,
+    letterSpacing: "-0.015em",
+    color: {
+      default: "#121524",
+      [dark]: "#f4f6ff",
+    },
+  },
+  extensionTagSub: {
+    fontSize: "11.5px",
+    fontWeight: 600,
+    lineHeight: 1.3,
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#8ec5ff",
+    },
+  },
+
+  /* Dismissible Chrome Extension top bar (mobile only, in normal layout flow) */
+  extensionTopBar: {
+    position: "relative",
+    zIndex: 25,
+    display: {
+      default: "none",
+      [mobile]: "block",
+    },
+    width: "100%",
+    boxSizing: "border-box",
+    backgroundImage: {
+      default: "linear-gradient(180deg, #eef4ff 0%, #dfeaff 100%)",
+      [dark]: "linear-gradient(180deg, #162242 0%, #111a33 100%)",
+    },
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: {
+      default: "rgba(37, 99, 235, 0.18)",
+      [dark]: "rgba(126, 186, 228, 0.22)",
+    },
+    boxShadow: {
+      default: "0 2px 10px rgba(24, 52, 140, 0.08)",
+      [dark]: "0 2px 12px rgba(0, 0, 0, 0.35)",
+    },
+  },
+  extensionTopBarInner: {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    width: "100%",
+    maxWidth: "720px",
+    margin: "0 auto",
+    paddingTop: "8px",
+    paddingBottom: "8px",
+    paddingLeft: "12px",
+    paddingRight: "8px",
+    boxSizing: "border-box",
+  },
+  extensionTopBarIcon: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "30px",
+    height: "30px",
+    borderRadius: "50%",
+    flexShrink: 0,
+    backgroundColor: "#ffffff",
+    boxShadow: "0 2px 6px rgba(15, 23, 42, 0.12)",
+  },
+  extensionTopBarCopy: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "1px",
+    minWidth: 0,
+    flexGrow: 1,
+    flexShrink: 1,
+  },
+  extensionTopBarTitle: {
+    fontSize: "13px",
+    fontWeight: 650,
+    lineHeight: 1.22,
+    letterSpacing: "-0.01em",
+    color: {
+      default: "#121524",
+      [dark]: "#f4f6ff",
+    },
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  extensionTopBarSub: {
+    fontSize: "11px",
+    fontWeight: 600,
+    lineHeight: 1.25,
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#8ec5ff",
+    },
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    display: {
+      default: "block",
+      [compactMobile]: "none",
+    },
+  },
+  extensionTopBarCta: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: "34px",
+    paddingLeft: "13px",
+    paddingRight: "13px",
+    borderRadius: "999px",
+    fontSize: "12.5px",
+    fontWeight: 650,
+    whiteSpace: "nowrap",
+    flexShrink: 0,
+    color: "#ffffff",
+    backgroundImage: {
+      default: "linear-gradient(180deg, #3b82f6 0%, #2563eb 100%)",
+      ":hover": "linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%)",
+    },
+    boxShadow: "0 4px 12px rgba(37, 99, 235, 0.28)",
+    boxSizing: "border-box",
+  },
+  extensionTopBarClose: {
+    appearance: "none",
+    borderStyle: "none",
+    padding: 0,
+    margin: 0,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "36px",
+    height: "36px",
+    borderRadius: "50%",
+    flexShrink: 0,
+    cursor: "pointer",
+    backgroundColor: {
+      default: "transparent",
+      ":hover": {
+        default: "rgba(18, 30, 66, 0.08)",
+        [dark]: "rgba(255, 255, 255, 0.1)",
+      },
+    },
+    color: {
+      default: "#3d455e",
+      [dark]: "#c4cde6",
+    },
+    fontFamily: "inherit",
   },
   hero: {
     textAlign: "center",
@@ -1042,6 +1393,18 @@ export const styles = stylex.create({
       [dark]: "#c9dbff",
     },
   },
+  inlineLink: {
+    color: {
+      default: "#1d4ed8",
+      [dark]: "#8ec5ff",
+    },
+    fontWeight: 550,
+    textDecoration: {
+      default: "underline",
+      ":hover": "underline",
+    },
+    textUnderlineOffset: "3px",
+  },
 
   /* Footer */
   footer: {
@@ -1062,6 +1425,13 @@ export const styles = stylex.create({
     fontSize: "14px",
     fontWeight: 500,
     boxSizing: "border-box",
+  },
+  footerLinks: {
+    display: "inline-flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: "18px",
   },
   credit: {
     display: "inline-flex",

@@ -94,6 +94,8 @@ describe("routing helpers", () => {
     expect(routeFromPathname("/demo/")).toBe("demo");
     expect(routeFromPathname("/publish")).toBe("publish");
     expect(routeFromPathname("/publish/")).toBe("publish");
+    expect(routeFromPathname("/privacy")).toBe("privacy");
+    expect(routeFromPathname("/privacy/")).toBe("privacy");
     expect(routeFromPathname("/unknown")).toBe("home");
   });
 
@@ -101,6 +103,7 @@ describe("routing helpers", () => {
     expect(pathnameForRoute("home")).toBe("/");
     expect(pathnameForRoute("demo")).toBe("/demo");
     expect(pathnameForRoute("publish")).toBe("/publish");
+    expect(pathnameForRoute("privacy")).toBe("/privacy");
   });
 });
 
@@ -119,6 +122,13 @@ describe("EffectUI SSR", () => {
     expect(rendered.html).toContain("nix run github:osbyrne/nix-app-store");
     expect(rendered.html).toContain("nix-app-store://install");
     expect(rendered.html).toContain("GitHub release");
+    expect(rendered.html).toContain("Download our Chrome Extension");
+    expect(rendered.html).toContain("1-click installs from any site");
+    expect(rendered.html).toContain('aria-label="Download our Chrome Extension for Nix App Store"');
+    expect(rendered.html).toContain('aria-label="Dismiss Chrome extension banner"');
+    expect(rendered.html).toContain('draggable="false"');
+    expect(rendered.html).toContain('href="/privacy"');
+    expect(rendered.html).toContain("Privacy Policy");
   });
 
   it("serves native screenshots matching the visitor's appearance", async () => {
@@ -165,5 +175,21 @@ describe("EffectUI SSR", () => {
     expect(PUBLISH_MARKDOWN_DOC).not.toContain("—");
     expect(LLMS_TXT).toContain("/publish.md");
     expect(LLMS_TXT).not.toContain("—");
+  });
+
+  it("renders the Chrome extension /privacy policy page without the home extension hanger", async () => {
+    const rendered = await Effect.runPromise(
+      HtmlServer.renderToHtml(App, { initialRoute: "privacy" }, { static: true }),
+    );
+    expect(rendered.failures).toHaveLength(0);
+    expect(rendered.html).toContain("Chrome Extension Privacy Policy");
+    expect(rendered.html).toContain("activeTab");
+    expect(rendered.html).toContain("browser.storage.local");
+    expect(rendered.html).toContain("api.github.com");
+    expect(rendered.html).toContain("Chrome Web Store User Data Policy");
+    expect(rendered.html).toContain('href="/privacy"');
+    expect(rendered.html).not.toContain("Download our Chrome Extension");
+    expect(rendered.html).not.toContain("Dismiss Chrome extension banner");
+    expect(rendered.html).not.toContain("—");
   });
 });
