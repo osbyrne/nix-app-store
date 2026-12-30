@@ -3,7 +3,7 @@
  * Provides:
  * 1. Actionable macOS notifications for headless `--check` background mode via UNUserNotificationCenter.
  * 2. Resolving the enclosing `.app` bundle path (NSBundle.mainBundle.bundlePath).
- * 3. Invoking the bundled `libmac_app_updater.dylib` (`mac_app_updater_v1`) for Ed25519 self-updates.
+ * 3. Invoking the bundled `libapp_updater.dylib` (`app_updater_v1`) for Ed25519 self-updates.
  */
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
@@ -92,7 +92,7 @@ static int64_t nas_write_json_error(const char *msg, uint8_t *out_ptr, uint64_t 
     return (int64_t)n;
 }
 
-typedef intptr_t (*mac_app_updater_v1_fn)(
+typedef intptr_t (*app_updater_v1_fn)(
     const uint8_t *in_ptr, size_t in_len,
     uint8_t *out_ptr, size_t out_cap
 );
@@ -109,7 +109,7 @@ int64_t nas_mac_updater_call(
     if (fwURL == nil) {
         return nas_write_json_error("This build cannot load the app updater.", out_ptr, out_cap);
     }
-    NSString *dylibPath = [fwURL URLByAppendingPathComponent:@"libmac_app_updater.dylib"].path;
+    NSString *dylibPath = [fwURL URLByAppendingPathComponent:@"libapp_updater.dylib"].path;
     if (dylibPath == nil || dylibPath.length == 0) {
         return nas_write_json_error("This build cannot load the app updater.", out_ptr, out_cap);
     }
@@ -119,7 +119,7 @@ int64_t nas_mac_updater_call(
         return nas_write_json_error("This build cannot load the app updater.", out_ptr, out_cap);
     }
 
-    mac_app_updater_v1_fn invoke = (mac_app_updater_v1_fn)dlsym(lib, "mac_app_updater_v1");
+    app_updater_v1_fn invoke = (app_updater_v1_fn)dlsym(lib, "app_updater_v1");
     if (invoke == NULL) {
         dlclose(lib);
         return nas_write_json_error("Incompatible app updater version.", out_ptr, out_cap);

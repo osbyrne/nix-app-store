@@ -158,7 +158,7 @@ pub fn inspect_store_self_update_fallback(config: AppConfig) -> StoreSelfUpdateI
             channel: .Github
             current: ver.clone()
             action: .None
-            message: "$ver · Bundle libmac_app_updater.dylib to check GitHub releases."
+            message: "$ver · Bundle libapp_updater.dylib to check GitHub releases."
             checking: false
             checked: true
         }

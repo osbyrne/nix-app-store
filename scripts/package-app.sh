@@ -42,7 +42,7 @@ cd "$ROOT_DIR"
 BUILT_APP="$ROOT_DIR/target/release/$APP_NAME.app"
 BINARY_PATH="$BUILT_APP/Contents/MacOS/$EXEC_NAME"
 CORE_PATH="$BUILT_APP/Contents/MacOS/nix-app-store-core"
-UPDATER_DYLIB="$BUILT_APP/Contents/Frameworks/libmac_app_updater.dylib"
+UPDATER_DYLIB="$BUILT_APP/Contents/Frameworks/libapp_updater.dylib"
 
 if [[ ! -f "$BINARY_PATH" ]]; then
   echo "Error: expected binary not found at $BINARY_PATH" >&2
@@ -78,7 +78,7 @@ sign_args=(--force --sign "$IDENTITY")
 if [[ "$IDENTITY" != "-" ]]; then
   sign_args+=(--options runtime --timestamp)
 fi
-codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libmac_app_updater.dylib"
+codesign "${sign_args[@]}" "$APP_DIR/Contents/Frameworks/libapp_updater.dylib"
 codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/nix-app-store-core"
 codesign "${sign_args[@]}" "$APP_DIR/Contents/MacOS/$EXEC_NAME"
 codesign "${sign_args[@]}" "$APP_DIR"
