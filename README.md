@@ -154,7 +154,7 @@ For local packaging, run `APPLE_SIGNING_IDENTITY=- ./scripts/package-app.sh` for
 
 Open Updates to check the store separately from packages. A standalone app checks the latest stable GitHub release. **Update and restart** verifies the SHA-256 digest and Ed25519 signature before mounting the disk image, then checks app identity, version and macOS code integrity before replacing the bundle. The enclosing folder must be writable. A Nix-managed app offers **Update via Nix** for its matching active flake input. Reopen it from Nix Apps after the switch. Other Nix profiles remain under their own package manager.
 
-`flake.lock` pins the [mac-app-updater](https://github.com/osbyrne/mac-app-updater) revision used by both `nix build` and `scripts/blood.sh` / `scripts/package-app.sh`. The app loads the bundled `libmac_app_updater.dylib` from `Contents/Frameworks/` via its macOS FFI bridge.
+`flake.lock` pins the [app-updater](https://github.com/osbyrne/app-updater) revision used by both `nix build` and `scripts/blood.sh` / `scripts/package-app.sh`. The app loads the bundled `libapp_updater.dylib` from `Contents/Frameworks/` via its macOS FFI bridge.
 
 ### Website screenshots
 

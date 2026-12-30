@@ -83,29 +83,29 @@ if [ -f "$root/update-ed25519.pub" ]; then
   cp "$root/update-ed25519.pub" "$app/Contents/Resources/"
 fi
 
-# Bundle libmac_app_updater.dylib so standalone GitHub DMG self-updates work.
+# Bundle libapp_updater.dylib so standalone GitHub DMG self-updates work.
 updater_rev=$(awk '
   /"updater": \{/ { in_upd=1; next }
   in_upd && /"rev":/ { gsub(/.*"rev": "|".*/, ""); print; exit }
 ' "$root/flake.lock")
-updater_dylib="$root/target/libmac_app_updater-${updater_rev:-local}.dylib"
+updater_dylib="$root/target/libapp_updater-${updater_rev:-local}.dylib"
 if [ ! -f "$updater_dylib" ] && [ -n "$updater_rev" ]; then
-  updater_src="$root/target/mac-app-updater-$updater_rev"
+  updater_src="$root/target/app-updater-$updater_rev"
   if [ ! -f "$updater_src/package.blood" ]; then
     mkdir -p "$root/target"
     tmp_upd=$(mktemp -d "$root/target/updater.XXXXXX")
-    curl -fsSL "https://github.com/osbyrne/mac-app-updater/archive/$updater_rev.tar.gz" -o "$tmp_upd/updater.tar.gz"
+    curl -fsSL "https://github.com/osbyrne/app-updater/archive/$updater_rev.tar.gz" -o "$tmp_upd/updater.tar.gz"
     tar -xzf "$tmp_upd/updater.tar.gz" -C "$tmp_upd"
     rm -f "$tmp_upd/updater.tar.gz"
-    mv "$tmp_upd/mac-app-updater-$updater_rev" "$updater_src"
+    mv "$tmp_upd/app-updater-$updater_rev" "$updater_src"
     rmdir "$tmp_upd"
   fi
   BLOOD_BIN="$blood_bin" "$updater_src/build-library.sh" "$updater_dylib"
 fi
 if [ -f "$updater_dylib" ]; then
-  cp "$updater_dylib" "$fw/libmac_app_updater.dylib"
-  chmod u+w "$fw/libmac_app_updater.dylib"
-  codesign --force --sign - "$fw/libmac_app_updater.dylib"
+  cp "$updater_dylib" "$fw/libapp_updater.dylib"
+  chmod u+w "$fw/libapp_updater.dylib"
+  codesign --force --sign - "$fw/libapp_updater.dylib"
 fi
 
 (cd "$root/blood" && "$blood_bin" build -o "$bin/nix-app-store-core")

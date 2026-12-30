@@ -3,7 +3,7 @@
 
   inputs = {
     updater = {
-      url = "github:osbyrne/mac-app-updater";
+      url = "github:osbyrne/app-updater";
       flake = false;
     };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

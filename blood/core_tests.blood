@@ -766,13 +766,13 @@ test "flake.lock diff extracts direct, transitive, added, removed, and renumbere
             \"lastModified\": 1798328568,
             \"narHash\": \"sha256-upd-old\",
             \"owner\": \"osbyrne\",
-            \"repo\": \"mac-app-updater\",
+            \"repo\": \"app-updater\",
             \"rev\": \"0c6c3ff644444444444444444444444444444444\",
             \"type\": \"github\"
           },
           \"original\": {
             \"owner\": \"osbyrne\",
-            \"repo\": \"mac-app-updater\",
+            \"repo\": \"app-updater\",
             \"type\": \"github\"
           }
         },
@@ -857,13 +857,13 @@ test "flake.lock diff extracts direct, transitive, added, removed, and renumbere
             \"lastModified\": 1798502000,
             \"narHash\": \"sha256-upd-new\",
             \"owner\": \"osbyrne\",
-            \"repo\": \"mac-app-updater\",
+            \"repo\": \"app-updater\",
             \"rev\": \"cccccccc44444444444444444444444444444444\",
             \"type\": \"github\"
           },
           \"original\": {
             \"owner\": \"osbyrne\",
-            \"repo\": \"mac-app-updater\",
+            \"repo\": \"app-updater\",
             \"type\": \"github\"
           }
         },
