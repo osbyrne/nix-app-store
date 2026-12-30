@@ -39,7 +39,7 @@ export function renderDemoPage<M>(
             .class(sx(styles.demoVideoCaption))
             .children(
               "Placeholder for a looping silent recording (16:9, muted autoplay). Replace with ",
-              h.code.class(sx(styles.demoVideoCode)).children("/demo.mp4"),
+              h.code.class(sx(styles.demoVideoCode)).children("/nixappstore/demo.mp4"),
               " in DemoPage.ts.",
             ),
         ),
@@ -58,7 +58,7 @@ export function renderDemoPage<M>(
         ),
       h.a
         .class(sx(styles.link, styles.primaryDownloadPill))
-        .attr("href", "/publish")
+        .attr("href", "/nixappstore/publish")
         .on(
           "click",
           (e) => (isPrimaryNavClick(e) ? onNavigate("publish") : undefined),

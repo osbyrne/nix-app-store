@@ -143,7 +143,7 @@ const FetchLatestRelease = Command.make("FetchLatestRelease", {}, () => {
   }
   return Effect.tryPromise(async () => {
     try {
-      const res = await fetch("/api/latest-release", {
+      const res = await fetch("/nixappstore/api/latest-release", {
         headers: { Accept: "application/json" },
       });
       if (res.ok) {
@@ -282,7 +282,7 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
             ),
           h.a
             .class(sx(styles.link, styles.secondaryPill))
-            .attr("href", "/demo")
+            .attr("href", "/nixappstore/demo")
             .on(
               "click",
               (e) =>
@@ -322,10 +322,10 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
     h.picture.class(sx(styles.window)).children(
       h.source.attrs({
         media: "(prefers-color-scheme: dark)",
-        srcset: "/store-dark.webp",
+        srcset: "/nixappstore/store-dark.webp",
       }),
       h.img.class(sx(styles.windowImage)).attrs({
-        src: "/store-light.webp",
+        src: "/nixappstore/store-light.webp",
         alt: "Nix App Store on macOS showing the search field and installed apps",
         width: "1960",
         height: "1360",
@@ -404,7 +404,7 @@ function renderHomePage(h: Html.H<AppMessage>, model: AppModel) {
           ),
           h.a
             .class(sx(styles.link, styles.demoNextHintBtn))
-            .attr("href", "/publish")
+            .attr("href", "/nixappstore/publish")
             .on(
               "click",
               (e) =>
@@ -719,12 +719,12 @@ export const App = Html.component({
       h.header.class(sx(styles.header, isHome && styles.headerWithHanger)).children(
         h.a
           .class(sx(styles.link, styles.brand))
-          .attr("href", "/")
+          .attr("href", "/nixappstore/")
           .on("click", navRouteHandler("home"), { preventDefault: true })
           .children(
             h.img
               .class(sx(styles.brandIcon))
-              .attrs({ src: "/icon.png", alt: "", width: "36", height: "36" }),
+              .attrs({ src: "/nixappstore/icon.png", alt: "", width: "36", height: "36" }),
             "Nix App Store",
           ),
         h.nav.class(sx(styles.nav)).children(
@@ -736,7 +736,7 @@ export const App = Html.component({
                 model.currentRoute === "demo" && styles.navLinkActive,
               ),
             )
-            .attr("href", "/demo")
+            .attr("href", "/nixappstore/demo")
             .on("click", navRouteHandler("demo"), { preventDefault: true })
             .children("Demo"),
           h.a
@@ -747,16 +747,16 @@ export const App = Html.component({
                 model.currentRoute === "publish" && styles.navLinkActive,
               ),
             )
-            .attr("href", "/publish")
+            .attr("href", "/nixappstore/publish")
             .on("click", navRouteHandler("publish"), { preventDefault: true })
             .children("Publish"),
           h.a
             .class(sx(styles.link, styles.navLink, styles.navLinkMobileHide))
-            .attr("href", model.currentRoute === "home" ? "#install" : "/#install")
+            .attr("href", model.currentRoute === "home" ? "#install" : "/nixappstore/#install")
             .children("Install"),
           h.a
             .class(sx(styles.link, styles.navLink, styles.navLinkMobileHide))
-            .attr("href", model.currentRoute === "home" ? "#faq" : "/#faq")
+            .attr("href", model.currentRoute === "home" ? "#faq" : "/nixappstore/#faq")
             .children("FAQ"),
           h.a
             .class(sx(styles.link, styles.navLink))
@@ -819,7 +819,7 @@ export const App = Html.component({
             })
             .children(
               h.img.class(sx(styles.authorAvatar)).attrs({
-                src: "/avatar.jpg",
+                src: "/nixappstore/avatar.jpg",
                 alt: "",
                 width: "20",
                 height: "20",
@@ -837,7 +837,7 @@ export const App = Html.component({
                 model.currentRoute === "privacy" && styles.navLinkActive,
               ),
             )
-            .attr("href", "/privacy")
+            .attr("href", "/nixappstore/privacy")
             .on("click", navRouteHandler("privacy"), { preventDefault: true })
             .children("Privacy Policy"),
           h.a

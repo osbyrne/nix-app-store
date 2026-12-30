@@ -66,7 +66,7 @@ export const CLANKER_INSTALL_PROMPT = `Install Nix App Store (github:osbyrne/nix
 export const LATEST_RELEASE_URL = `${REPO_URL}/releases/latest`;
 export const LATEST_RELEASE_API_URL =
   "https://api.github.com/repos/osbyrne/nix-app-store/releases/latest";
-export const DEFAULT_DMG_DOWNLOAD_URL = "/download";
+export const DEFAULT_DMG_DOWNLOAD_URL = "/nixappstore/download";
 
 export interface LatestDmgRelease {
   readonly version: string | null;

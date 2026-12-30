@@ -89,21 +89,21 @@ describe("protocol link builders", () => {
 
 describe("routing helpers", () => {
   it("maps pathnames to routes cleanly", () => {
-    expect(routeFromPathname("/")).toBe("home");
-    expect(routeFromPathname("/demo")).toBe("demo");
-    expect(routeFromPathname("/demo/")).toBe("demo");
-    expect(routeFromPathname("/publish")).toBe("publish");
-    expect(routeFromPathname("/publish/")).toBe("publish");
-    expect(routeFromPathname("/privacy")).toBe("privacy");
-    expect(routeFromPathname("/privacy/")).toBe("privacy");
-    expect(routeFromPathname("/unknown")).toBe("home");
+    expect(routeFromPathname("/nixappstore/")).toBe("home");
+    expect(routeFromPathname("/nixappstore/demo")).toBe("demo");
+    expect(routeFromPathname("/nixappstore/demo/")).toBe("demo");
+    expect(routeFromPathname("/nixappstore/publish")).toBe("publish");
+    expect(routeFromPathname("/nixappstore/publish/")).toBe("publish");
+    expect(routeFromPathname("/nixappstore/privacy")).toBe("privacy");
+    expect(routeFromPathname("/nixappstore/privacy/")).toBe("privacy");
+    expect(routeFromPathname("/nixappstore/unknown")).toBe("home");
   });
 
   it("maps routes to canonical paths", () => {
-    expect(pathnameForRoute("home")).toBe("/");
-    expect(pathnameForRoute("demo")).toBe("/demo");
-    expect(pathnameForRoute("publish")).toBe("/publish");
-    expect(pathnameForRoute("privacy")).toBe("/privacy");
+    expect(pathnameForRoute("home")).toBe("/nixappstore/");
+    expect(pathnameForRoute("demo")).toBe("/nixappstore/demo");
+    expect(pathnameForRoute("publish")).toBe("/nixappstore/publish");
+    expect(pathnameForRoute("privacy")).toBe("/nixappstore/privacy");
   });
 });
 
@@ -114,8 +114,8 @@ describe("EffectUI SSR", () => {
     );
     expect(rendered.failures).toHaveLength(0);
     expect(rendered.html).toContain("Nix App Store");
-    expect(rendered.html).toContain('href="/download"');
-    expect(rendered.html).toContain('href="/demo"');
+    expect(rendered.html).toContain('href="/nixappstore/download"');
+    expect(rendered.html).toContain('href="/nixappstore/demo"');
     expect(rendered.html).not.toContain("Build Install Link");
     expect(rendered.html).toContain(".dmg");
     expect(rendered.html).toContain("or, copy this prompt for your clanker to install it with nix");
@@ -127,7 +127,7 @@ describe("EffectUI SSR", () => {
     expect(rendered.html).toContain('aria-label="Download our Chrome Extension for Nix App Store"');
     expect(rendered.html).toContain('aria-label="Dismiss Chrome extension banner"');
     expect(rendered.html).toContain('draggable="false"');
-    expect(rendered.html).toContain('href="/privacy"');
+    expect(rendered.html).toContain('href="/nixappstore/privacy"');
     expect(rendered.html).toContain("Privacy Policy");
   });
 
@@ -137,8 +137,8 @@ describe("EffectUI SSR", () => {
     );
     expect(html).toContain("<picture");
     expect(html).toContain('media="(prefers-color-scheme: dark)"');
-    expect(html).toContain('srcset="/store-dark.webp"');
-    expect(html).toContain('src="/store-light.webp"');
+    expect(html).toContain('srcset="/nixappstore/store-dark.webp"');
+    expect(html).toContain('src="/nixappstore/store-light.webp"');
     for (const theme of ["light", "dark"]) {
       const file = Bun.file(`public/store-${theme}.webp`);
       expect(await file.slice(8, 12).text()).toBe("WEBP");
@@ -151,7 +151,7 @@ describe("EffectUI SSR", () => {
     );
     expect(rendered.failures).toHaveLength(0);
     expect(rendered.html).toContain("Silent demo video coming soon");
-    expect(rendered.html).toContain('href="/publish"');
+    expect(rendered.html).toContain('href="/nixappstore/publish"');
     expect(rendered.html).toContain("Publish Your App");
     expect(rendered.html).not.toContain("demo-step-1");
     expect(rendered.html).not.toContain("—");
@@ -163,8 +163,8 @@ describe("EffectUI SSR", () => {
     );
     expect(rendered.failures).toHaveLength(0);
     expect(rendered.html).toContain("LLM-Readable");
-    expect(rendered.html).toContain('href="/publish.md"');
-    expect(rendered.html).toContain('href="/llms.txt"');
+    expect(rendered.html).toContain('href="/nixappstore/publish.md"');
+    expect(rendered.html).toContain('href="/nixappstore/llms.txt"');
     expect(rendered.html).toContain("nix-app-store://install");
     expect(rendered.html).toContain("GitHub release");
     expect(rendered.html).toContain("packages.aarch64-darwin.default");
@@ -173,7 +173,7 @@ describe("EffectUI SSR", () => {
     expect(PUBLISH_MARKDOWN_DOC).toContain("## 1. `nix-app-store://` Protocol Specification");
     expect(PUBLISH_MARKDOWN_DOC).toContain("Install with Nix App Store");
     expect(PUBLISH_MARKDOWN_DOC).not.toContain("—");
-    expect(LLMS_TXT).toContain("/publish.md");
+    expect(LLMS_TXT).toContain("/nixappstore/publish.md");
     expect(LLMS_TXT).not.toContain("—");
   });
 
@@ -187,7 +187,7 @@ describe("EffectUI SSR", () => {
     expect(rendered.html).toContain("browser.storage.local");
     expect(rendered.html).toContain("api.github.com");
     expect(rendered.html).toContain("Chrome Web Store User Data Policy");
-    expect(rendered.html).toContain('href="/privacy"');
+    expect(rendered.html).toContain('href="/nixappstore/privacy"');
     expect(rendered.html).not.toContain("Download our Chrome Extension");
     expect(rendered.html).not.toContain("Dismiss Chrome extension banner");
     expect(rendered.html).not.toContain("—");

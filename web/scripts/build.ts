@@ -10,8 +10,8 @@ rmSync("dist", { recursive: true, force: true });
 
 const buildResult = await Bun.build({
   entrypoints: ["./index.html"],
-  outdir: "./dist",
-  publicPath: "/",
+  outdir: "./dist/nixappstore",
+  publicPath: "/nixappstore/",
   minify: true,
   target: "browser",
 });
@@ -23,18 +23,18 @@ if (!buildResult.success) {
   process.exit(1);
 }
 
-cpSync("public", "dist", { recursive: true });
+cpSync("public", "dist/nixappstore", { recursive: true });
 
-const builtHtml = await Bun.file("dist/index.html").text();
+const builtHtml = await Bun.file("dist/nixappstore/index.html").text();
 
 const routesToPrerender: ReadonlyArray<{
   readonly route: AppRoute;
   readonly outFile: string;
 }> = [
-  { route: "home", outFile: "dist/index.html" },
-  { route: "demo", outFile: "dist/demo/index.html" },
-  { route: "publish", outFile: "dist/publish/index.html" },
-  { route: "privacy", outFile: "dist/privacy/index.html" },
+  { route: "home", outFile: "dist/nixappstore/index.html" },
+  { route: "demo", outFile: "dist/nixappstore/demo/index.html" },
+  { route: "publish", outFile: "dist/nixappstore/publish/index.html" },
+  { route: "privacy", outFile: "dist/nixappstore/privacy/index.html" },
 ];
 
 for (const { route, outFile } of routesToPrerender) {
@@ -103,6 +103,6 @@ for (const { route, outFile } of routesToPrerender) {
   console.log(`Built and prerendered ${outFile} (${meta.path})`);
 }
 
-await Bun.write("dist/publish.md", PUBLISH_MARKDOWN_DOC);
-await Bun.write("dist/llms.txt", LLMS_TXT);
-console.log("Wrote dist/publish.md and dist/llms.txt");
+await Bun.write("dist/nixappstore/publish.md", PUBLISH_MARKDOWN_DOC);
+await Bun.write("dist/nixappstore/llms.txt", LLMS_TXT);
+console.log("Wrote dist/nixappstore/publish.md and dist/nixappstore/llms.txt");

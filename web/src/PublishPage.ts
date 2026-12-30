@@ -122,12 +122,12 @@ export function renderPublishPage<M>(
               ),
             h.a
               .class(sx(styles.link, styles.clankerCopyBtn))
-              .attr("href", "/publish.md")
+              .attr("href", "/nixappstore/publish.md")
               .children("Raw /publish.md"),
             h.a
               .class(sx(styles.link, styles.clankerCopyBtn))
-              .attr("href", "/llms.txt")
-              .children("/llms.txt"),
+              .attr("href", "/nixappstore/llms.txt")
+              .children("/nixappstore/llms.txt"),
           ),
         ),
 
@@ -171,7 +171,7 @@ export function renderPublishPage<M>(
             "Render a standard anchor tag pointing to the ",
             h.code.class(sx(styles.inlineCode)).children("nix-app-store://"),
             " URL, and place a small helper link to ",
-            h.code.class(sx(styles.inlineCode)).children("https://nixappstore.osbyrne.workers.dev/"),
+            h.code.class(sx(styles.inlineCode)).children("https://osbyrne.me/nixappstore/"),
             " for visitors who have not installed Nix App Store yet.",
           ),
           h.li.children(
@@ -383,7 +383,7 @@ export function renderPublishPage<M>(
         h.p
           .class(sx(styles.docParagraph))
           .children(
-            "Always percent-encode query parameters with URLSearchParams, escape & as &amp; inside HTML attributes, and include a subtle helper link to https://nixappstore.osbyrne.workers.dev/ for visitors who have not installed Nix App Store yet.",
+            "Always percent-encode query parameters with URLSearchParams, escape & as &amp; inside HTML attributes, and include a subtle helper link to https://osbyrne.me/nixappstore/ for visitors who have not installed Nix App Store yet.",
           ),
         h.h3.class(sx(styles.docH3)).children("Plain HTML Button"),
         renderCodeBlock(

@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 
-const site = "https://nixappstore.osbyrne.workers.dev";
+const site = "https://osbyrne.me";
 const files = new Bun.Glob("**/*").scanSync({ cwd: "dist", onlyFiles: true });
 
 for (const path of files) {
@@ -27,7 +27,7 @@ for (const path of files) {
   }
 }
 
-const healthUrl = new URL("/api/health", site);
+const healthUrl = new URL("/nixappstore/api/health", site);
 const healthRes = await fetch(healthUrl, { signal: AbortSignal.timeout(10000) });
 if (!healthRes.ok) {
   throw new Error(`Health check failed at ${healthUrl} (HTTP ${healthRes.status})`);
@@ -38,7 +38,7 @@ if (health.status !== "ok") {
 }
 console.log(`Verified ${healthUrl}:`, health);
 
-const download = await fetch(new URL("/download", site), { redirect: "error" });
+const download = await fetch(new URL("/nixappstore/download", site), { redirect: "error" });
 if (download.status !== 200 || !download.headers.get("content-disposition")?.includes('.dmg"')) {
   throw new Error(`Invalid DMG download (HTTP ${download.status})`);
 }

@@ -113,7 +113,7 @@ export function InstallWithNixButton({
       </a>
       <p>
         Need Nix App Store?{" "}
-        <a href="https://nixappstore.osbyrne.workers.dev/">Download for macOS</a>
+        <a href="https://osbyrne.me/nixappstore/">Download for macOS</a>
       </p>
     </div>
   );
@@ -135,8 +135,8 @@ open "nix-app-store://install?pkg=raycast&name=Raycast"
 
 export const PUBLISH_MARKDOWN_DOC = `# Publish Your macOS App with Nix App Store
 
-> Canonical URL: https://nixappstore.osbyrne.workers.dev/publish
-> Raw Markdown: https://nixappstore.osbyrne.workers.dev/publish.md
+> Canonical URL: https://osbyrne.me/nixappstore/publish
+> Raw Markdown: https://osbyrne.me/nixappstore/publish.md
 > Repository: https://github.com/osbyrne/nix-app-store
 
 This guide explains how to add a one-click **"Install with Nix App Store"** button and \`nix-app-store://\` protocol link to any macOS app landing page, web app, or GitHub README. It is written for both developers and LLMs / coding agents.
@@ -151,7 +151,7 @@ Follow these steps in order:
    - **Option A (nixpkgs)**: Your app is already in \`nixpkgs\` (for example \`raycast\`, \`ghostty\`, \`zed-editor\`, \`iina\`).
    - **Option B (Custom Nix Flake)**: Your repository exposes \`packages.aarch64-darwin.default\` (and optionally \`packages.x86_64-darwin.default\`) containing a macOS \`.app\` bundle inside \`$out/Applications/\`.
 2. **Construct a valid \`nix-app-store://install\` URL** with properly URL-encoded query parameters.
-3. **Add an "Install with Nix App Store" link/button** to the app's landing page or README, paired with a small helper link to \`https://nixappstore.osbyrne.workers.dev/\` for users who do not have Nix App Store installed yet.
+3. **Add an "Install with Nix App Store" link/button** to the app's landing page or README, paired with a small helper link to \`https://osbyrne.me/nixappstore/\` for users who do not have Nix App Store installed yet.
 4. **Verify locally on macOS** with \`open "nix-app-store://install?..."\` and confirm the native confirmation dialog displays the expected display name, flake URL or nixpkgs attribute, and output attribute.
 
 ---
@@ -258,7 +258,7 @@ ${MARKDOWN_BADGE_SNIPPET}
 Browsers cannot reliably detect whether a custom URL protocol handler is registered. Pair your primary button with a subtle helper line underneath:
 
 - Text: \`Requires Nix App Store for macOS.\`
-- Link: \`https://nixappstore.osbyrne.workers.dev/\` (or direct DMG download \`https://nixappstore.osbyrne.workers.dev/download\`).
+- Link: \`https://osbyrne.me/nixappstore/\` (or direct DMG download \`https://osbyrne.me/nixappstore/download\`).
 - Keep your standard \`.dmg\` or Homebrew download option nearby if you support non-Nix users too.
 
 ---
@@ -289,10 +289,10 @@ export const LLMS_TXT = `# Nix App Store
 
 ## Docs
 
-- [Publish & Embed Guide (Markdown)](https://nixappstore.osbyrne.workers.dev/publish.md): Complete developer and LLM-readable guide to packaging macOS apps as Nix flakes and adding an "Install with Nix App Store" button and nix-app-store:// protocol link.
-- [Publish & Embed Guide (HTML)](https://nixappstore.osbyrne.workers.dev/publish): Interactive web tutorial with live nix-app-store:// link generator, validation rules, and copyable HTML/React/Markdown snippets.
-- [Demo](https://nixappstore.osbyrne.workers.dev/demo): Silent video demo of installing a macOS app with Nix App Store.
-- [Landing Page](https://nixappstore.osbyrne.workers.dev/): Overview, macOS DMG download, native app screenshots, and nix-darwin dotfiles module instructions.
-- [Chrome Extension Privacy Policy](https://nixappstore.osbyrne.workers.dev/privacy): Privacy policy for the Nix App Store Chrome Extension.
+- [Publish & Embed Guide (Markdown)](https://osbyrne.me/nixappstore/publish.md): Complete developer and LLM-readable guide to packaging macOS apps as Nix flakes and adding an "Install with Nix App Store" button and nix-app-store:// protocol link.
+- [Publish & Embed Guide (HTML)](https://osbyrne.me/nixappstore/publish): Interactive web tutorial with live nix-app-store:// link generator, validation rules, and copyable HTML/React/Markdown snippets.
+- [Demo](https://osbyrne.me/nixappstore/demo): Silent video demo of installing a macOS app with Nix App Store.
+- [Landing Page](https://osbyrne.me/nixappstore/): Overview, macOS DMG download, native app screenshots, and nix-darwin dotfiles module instructions.
+- [Chrome Extension Privacy Policy](https://osbyrne.me/nixappstore/privacy): Privacy policy for the Nix App Store Chrome Extension.
 - [GitHub Repository](https://github.com/osbyrne/nix-app-store): Blood macOS application source, blood/url_scheme.blood protocol parser, and flake.nix.
 `;

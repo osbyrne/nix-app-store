@@ -96,7 +96,7 @@ const handleRequest = (request: Request, env: Env) =>
   Effect.gen(function* () {
     const url = new URL(request.url);
 
-    if (url.pathname === "/api/health") {
+    if (url.pathname === "/nixappstore/api/health") {
       return Response.json({
         app: "Nix App Store",
         status: "ok",
@@ -104,7 +104,7 @@ const handleRequest = (request: Request, env: Env) =>
       });
     }
 
-    if (url.pathname === "/api/latest-release") {
+    if (url.pathname === "/nixappstore/api/latest-release") {
       const release = yield* fetchLatestRelease();
       return Response.json(release, {
         headers: {
@@ -113,7 +113,7 @@ const handleRequest = (request: Request, env: Env) =>
       });
     }
 
-    if (url.pathname === "/download") {
+    if (url.pathname === "/nixappstore/download") {
       const release = yield* fetchLatestRelease();
       const { dmgName, dmgUrl, digest } = release;
       if (!dmgName || !/^[a-zA-Z0-9._-]+\.dmg$/.test(dmgName) ||
@@ -144,11 +144,11 @@ const handleRequest = (request: Request, env: Env) =>
     }
 
     if (
-      url.pathname === "/publish.md" ||
-      ((url.pathname === "/publish" || url.pathname === "/publish/") &&
+      url.pathname === "/nixappstore/publish.md" ||
+      ((url.pathname === "/nixappstore/publish" || url.pathname === "/nixappstore/publish/") &&
         prefersMarkdown(request))
     ) {
-      const mdUrl = new URL("/publish.md", url.origin);
+      const mdUrl = new URL("/nixappstore/publish.md", url.origin);
       const assetRes = yield* Effect.tryPromise({
         try: () => env.ASSETS.fetch(new Request(mdUrl, request)),
         catch: () => new Response("Not Found", { status: 404 }),

@@ -23,6 +23,11 @@ export default Alchemy.Stack(
       policies: [
         {
           effect: "allow",
+          permissionGroups: ["Zone Read", "Workers Routes Write"],
+          resources: { "com.cloudflare.api.account.zone.0cb5a43c6c2deaef9350d35778c30df4": "*" },
+        },
+        {
+          effect: "allow",
           permissionGroups: [
             "Account Settings Read",
             "Workers Scripts Write",
