@@ -1,6 +1,7 @@
 import { Effect, Fiber, Layer } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import "../.generated/stylex.css";
+import { CONTENT_SCRIPT_MATCHES } from "../lib/catalog";
 import { detectInstallableApp } from "../lib/detector";
 import { parseGithubRepoUrl, type GithubInspection } from "../lib/github";
 import type { InspectGithubRepoResponse } from "../lib/messages";
@@ -41,7 +42,7 @@ function reportDetection(detection: DetectionResult | null): Effect.Effect<void>
 }
 
 export default defineContentScript({
-  matches: ["https://*/*", "http://*/*"],
+  matches: [...CONTENT_SCRIPT_MATCHES],
   cssInjectionMode: "ui",
   runAt: "document_idle",
 

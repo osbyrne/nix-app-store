@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { matchCatalogByUrl } from "./catalog";
+import {
+  CONTENT_SCRIPT_MATCHES,
+  WEB_ACCESSIBLE_RESOURCE_MATCHES,
+  domainPatternToMatchPattern,
+  matchCatalogByUrl,
+} from "./catalog";
 import { detectInstallableApp } from "./detector";
 import {
   extractGithubReleaseFromHref,
@@ -83,6 +88,48 @@ describe("catalog matching", () => {
         new URL("https://nikitabobko.github.io/AeroSpace/guide"),
       )?.attr,
     ).toBe("aerospace");
+  });
+
+  test("derives narrow explicit Chrome/Firefox match patterns without broad wildcards", () => {
+    expect(domainPatternToMatchPattern("raycast.com")).toBe(
+      "https://*.raycast.com/*",
+    );
+    expect(domainPatternToMatchPattern("code.visualstudio.com")).toBe(
+      "https://code.visualstudio.com/*",
+    );
+    expect(
+      domainPatternToMatchPattern("nikitabobko.github.io/AeroSpace"),
+    ).toBe("https://nikitabobko.github.io/AeroSpace*");
+    expect(
+      domainPatternToMatchPattern("itsalin.com/appInfo/?id=pearcleaner"),
+    ).toBe("https://*.itsalin.com/appInfo/*");
+
+    expect(CONTENT_SCRIPT_MATCHES).toContain("https://github.com/*");
+    expect(CONTENT_SCRIPT_MATCHES).toContain("https://*.ghostty.org/*");
+    expect(CONTENT_SCRIPT_MATCHES).toContain("https://*.getutm.app/*");
+    expect(CONTENT_SCRIPT_MATCHES).not.toContain("https://mac.getutm.app/*");
+
+    for (const pattern of CONTENT_SCRIPT_MATCHES) {
+      expect(pattern).not.toMatch(/^(?:https?|\*):\/\/\*\/\*$/);
+      expect(pattern).not.toBe("<all_urls>");
+      expect(pattern).not.toContain("?");
+      expect(pattern).not.toContain("#");
+      expect(pattern.startsWith("https://")).toBe(true);
+    }
+
+    expect(WEB_ACCESSIBLE_RESOURCE_MATCHES).toContain("https://github.com/*");
+    expect(WEB_ACCESSIBLE_RESOURCE_MATCHES).toContain(
+      "https://nikitabobko.github.io/*",
+    );
+    expect(
+      WEB_ACCESSIBLE_RESOURCE_MATCHES.filter(
+        (p) => p === "https://*.mozilla.org/*",
+      ).length,
+    ).toBe(1);
+    for (const pattern of WEB_ACCESSIBLE_RESOURCE_MATCHES) {
+      expect(pattern).toMatch(/^https:\/\/[^/]+\/\*$/);
+      expect(pattern).not.toBe("https://*/*");
+    }
   });
 });
 

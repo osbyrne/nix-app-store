@@ -109,6 +109,10 @@ struct StoreToolbarModifier: ViewModifier {
                     .help("Re-check environment and .dmg handler status")
                 }
             } else {
+                ToolbarItem(placement: .primaryAction) {
+                    UnifiedInputToolbarField(viewModel: viewModel)
+                }
+
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         viewModel.checkForUpdates()

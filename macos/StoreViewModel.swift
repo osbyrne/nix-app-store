@@ -151,10 +151,8 @@ final class StoreViewModel: ObservableObject {
     }
 
     var lastCheckedTooltip: String {
-        if let checkedAt = checkResult?.checkedAt, !checkedAt.isEmpty {
-            return "Last checked \(RelativeTimeFormatter.format(iso8601: checkedAt))"
-        }
-        return "Check for Nix and GitHub Release updates"
+        let checkedAt = checkResult?.checkedAt ?? ""
+        return "Check updates from the internet. Last checked \(RelativeTimeFormatter.format(iso8601: checkedAt)). Shortcut: ⌘R"
     }
 
     var isBusy: Bool { phase.isBusy || !activeOperations.isEmpty }

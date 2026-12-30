@@ -329,6 +329,73 @@ function normalizeHost(host: string): string {
   return host.toLowerCase().replace(/^www\./, "");
 }
 
+export function domainPatternToMatchPattern(pattern: string): string {
+  const slashIdx = pattern.indexOf("/");
+  const rawHost = normalizeHost(
+    slashIdx === -1 ? pattern : pattern.slice(0, slashIdx),
+  );
+  const rawPath = slashIdx === -1 ? "/" : pattern.slice(slashIdx);
+  const pathWithoutQuery = rawPath.split(/[?#]/)[0] || "/";
+  const normalizedPath = pathWithoutQuery.endsWith("*")
+    ? pathWithoutQuery
+    : `${pathWithoutQuery}*`;
+
+  // Use exact host for explicit subdomains (e.g. code.visualstudio.com, nikitabobko.github.io),
+  // and wildcard subdomain (matches both apex and subdomains in Chrome/Firefox) for apex domains.
+  const hostPattern = rawHost.split(".").length > 2 ? rawHost : `*.${rawHost}`;
+  return `https://${hostPattern}${normalizedPath}`;
+}
+
+export function getContentScriptMatches(): string[] {
+  const matches = new Set<string>(["https://github.com/*"]);
+  const wildcardApexHosts = new Set<string>();
+
+  for (const entry of CATALOG) {
+    for (const domain of entry.domains) {
+      const pattern = domainPatternToMatchPattern(domain);
+      if (pattern.startsWith("https://*.") && pattern.endsWith("/*")) {
+        wildcardApexHosts.add(pattern.slice("https://*.".length, -"/*".length));
+      }
+      matches.add(pattern);
+    }
+  }
+
+  return [...matches].filter((pattern) => {
+    if (!pattern.startsWith("https://") || pattern.startsWith("https://*.")) {
+      return true;
+    }
+    const rest = pattern.slice("https://".length);
+    const slashIdx = rest.indexOf("/");
+    const host = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+    const path = slashIdx === -1 ? "/*" : rest.slice(slashIdx);
+    if (path !== "/*") return true;
+
+    for (const apex of wildcardApexHosts) {
+      if (host.endsWith(`.${apex}`)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export const CONTENT_SCRIPT_MATCHES: ReadonlyArray<string> =
+  getContentScriptMatches();
+
+export function getWebAccessibleResourceMatches(): string[] {
+  const origins = new Set<string>();
+  for (const pattern of CONTENT_SCRIPT_MATCHES) {
+    const rest = pattern.slice("https://".length);
+    const slashIdx = rest.indexOf("/");
+    const host = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+    origins.add(`https://${host}/*`);
+  }
+  return [...origins].sort();
+}
+
+export const WEB_ACCESSIBLE_RESOURCE_MATCHES: ReadonlyArray<string> =
+  getWebAccessibleResourceMatches();
+
 function matchesDomainPattern(url: URL, pattern: string): boolean {
   const normalizedHost = normalizeHost(url.hostname);
   const slashIdx = pattern.indexOf("/");

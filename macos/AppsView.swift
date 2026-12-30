@@ -14,11 +14,143 @@ private final class AppsViewState: ObservableObject {
     @Published var showIndirectFlakeInputs: Bool = false
 }
 
+private enum UnifiedInputAppearance {
+    static func leadingSymbol(for intent: DetectedInputIntent) -> String {
+        switch intent {
+        case .empty, .search: return "magnifyingglass"
+        case .githubRepo: return "arrow.down.circle.fill"
+        case .flakeRef: return "link.circle.fill"
+        case .deepLink: return "bolt.circle.fill"
+        case .dmgFile: return "externaldrive.fill"
+        case .brewFormula: return "mug.fill"
+        }
+    }
+
+    static func accentColor(for intent: DetectedInputIntent) -> Color {
+        switch intent {
+        case .empty, .search: return .secondary
+        case .githubRepo, .deepLink, .dmgFile: return .accentColor
+        case .flakeRef: return .purple
+        case .brewFormula: return .orange
+        }
+    }
+
+    static func actionTitle(for intent: DetectedInputIntent) -> String? {
+        switch intent {
+        case .empty: return nil
+        case .search: return "Search"
+        case .githubRepo: return "Install Release"
+        case .flakeRef: return "Install Flake"
+        case .deepLink: return "Open Link"
+        case .dmgFile: return "Inspect .dmg"
+        case .brewFormula: return "Install via Nix"
+        }
+    }
+
+    static func detectedHint(for intent: DetectedInputIntent) -> String? {
+        switch intent {
+        case .empty:
+            return nil
+        case .search:
+            return nil
+        case .githubRepo(let raw):
+            return "Detected GitHub Release repository (\(raw)) · Press Return to inspect and install."
+        case .flakeRef(let raw):
+            return "Detected Nix flake reference (\(raw)) · Press Return to install."
+        case .deepLink:
+            return "Detected nix-app-store:// deep link · Press Return to open."
+        case .dmgFile(let url):
+            return "Detected disk image \(url.lastPathComponent) · Press Return to inspect and install."
+        case .brewFormula(_, let names, let isCask):
+            let kind = isCask ? "cask" : "formula"
+            let joined = names.joined(separator: ", ")
+            return "Detected Homebrew \(kind) (\(joined)) · Press Return to install declaratively via Nix instead of Homebrew."
+        }
+    }
+}
+
+struct UnifiedInputToolbarField: View {
+    @ObservedObject var viewModel: StoreViewModel
+    @FocusState private var isInputFocused: Bool
+
+    private var intent: DetectedInputIntent { viewModel.detectedInputIntent }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: UnifiedInputAppearance.leadingSymbol(for: intent))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(UnifiedInputAppearance.accentColor(for: intent))
+                .frame(width: 16)
+
+            TextField(
+                "Search nixpkgs, GitHub, Flake URL, brew…",
+                text: $viewModel.unifiedInput
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .focused($isInputFocused)
+            .onSubmit {
+                viewModel.submitUnifiedInput()
+            }
+            .onChange(of: viewModel.unifiedInput) { _, _ in
+                viewModel.handleUnifiedInputChange()
+            }
+
+            if viewModel.isSearchingNixpkgs || viewModel.isParsingInput {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            if !viewModel.unifiedInput.isEmpty {
+                if let actionTitle = UnifiedInputAppearance.actionTitle(for: intent) {
+                    Button(actionTitle) {
+                        viewModel.submitUnifiedInput()
+                    }
+                    .buttonStyle(
+                        TintedCapsuleButtonStyle(
+                            tint: UnifiedInputAppearance.accentColor(for: intent),
+                            variant: .accent,
+                            compact: true
+                        )
+                    )
+                    .disabled(viewModel.isParsingInput)
+                }
+
+                Button {
+                    viewModel.unifiedInput = ""
+                    viewModel.liveSearchResults = []
+                    viewModel.searchError = nil
+                    viewModel.inputActionError = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(width: 300)
+        .liquidGlassSurface(cornerRadius: 12, interactive: true)
+        .help(inputHelpText)
+        .onReceive(NotificationCenter.default.publisher(for: .focusUnifiedInput)) { _ in
+            isInputFocused = true
+        }
+    }
+
+    private var inputHelpText: String {
+        if let err = viewModel.inputActionError { return err }
+        if let hint = UnifiedInputAppearance.detectedHint(for: intent) { return hint }
+        return "Search nixpkgs, paste a brew command / GitHub / Flake URL, or drop a .dmg…"
+    }
+}
+
 struct AppsView: View {
     @ObservedObject var viewModel: StoreViewModel
     @State private var pendingToolRemoval: ToolRemoval?
     @StateObject private var state = AppsViewState()
-    @FocusState private var isInputFocused: Bool
 
     private let appColumns = [
         GridItem(.adaptive(minimum: 320, maximum: 460), spacing: 24)
@@ -27,7 +159,7 @@ struct AppsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                unifiedInputBar
+                inputFeedbackBanner
 
                 if !viewModel.envStatus.isReady {
                     setupReminderBanner
@@ -93,137 +225,36 @@ struct AppsView: View {
             .frame(width: 350)
         }
         .modifier(StoreToolbarModifier(updateCount: visibleUpdateCount, viewModel: viewModel))
-        .onReceive(NotificationCenter.default.publisher(for: .focusUnifiedInput)) { _ in
-            isInputFocused = true
-        }
     }
 
-    // MARK: - Unified Smart Input
+    // MARK: - Unified Smart Input Feedback
 
-    private var unifiedInputBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: inputLeadingSymbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(inputAccentColor)
-                    .frame(width: 20)
-
-                TextField(
-                    "Search nixpkgs, paste a brew command / GitHub / Flake URL, or drop a .dmg…",
-                    text: $viewModel.unifiedInput
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .focused($isInputFocused)
-                .onSubmit {
-                    viewModel.submitUnifiedInput()
-                }
-                .onChange(of: viewModel.unifiedInput) { _, _ in
-                    viewModel.handleUnifiedInputChange()
-                }
-
-                if viewModel.isSearchingNixpkgs || viewModel.isParsingInput {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-
-                if !viewModel.unifiedInput.isEmpty {
-                    if let actionTitle = inputActionTitle {
-                        Button(actionTitle) {
-                            viewModel.submitUnifiedInput()
-                        }
-                        .buttonStyle(TintedCapsuleButtonStyle(tint: inputAccentColor, variant: .accent, compact: true))
-                        .disabled(viewModel.isParsingInput)
-                    }
-
-                    Button {
-                        viewModel.unifiedInput = ""
-                        viewModel.liveSearchResults = []
-                        viewModel.searchError = nil
-                        viewModel.inputActionError = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Clear")
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .liquidGlassSurface(cornerRadius: 16, interactive: true)
-
-            if let err = viewModel.inputActionError {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .padding(.leading, 4)
-            } else if let hint = inputDetectedHint {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(inputAccentColor)
-                    Text(hint)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
+    @ViewBuilder
+    private var inputFeedbackBanner: some View {
+        if let err = viewModel.inputActionError {
+            Label(err, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundColor(.red)
                 .padding(.leading, 4)
+        } else if let hint = inputDetectedHint {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(inputAccentColor)
+                Text(hint)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
-        }
-    }
-
-    private var inputLeadingSymbol: String {
-        switch viewModel.detectedInputIntent {
-        case .empty, .search: return "magnifyingglass"
-        case .githubRepo: return "arrow.down.circle.fill"
-        case .flakeRef: return "link.circle.fill"
-        case .deepLink: return "bolt.circle.fill"
-        case .dmgFile: return "externaldrive.fill"
-        case .brewFormula: return "mug.fill"
+            .padding(.leading, 4)
         }
     }
 
     private var inputAccentColor: Color {
-        switch viewModel.detectedInputIntent {
-        case .empty, .search: return .secondary
-        case .githubRepo, .deepLink, .dmgFile: return .accentColor
-        case .flakeRef: return .purple
-        case .brewFormula: return .orange
-        }
-    }
-
-    private var inputActionTitle: String? {
-        switch viewModel.detectedInputIntent {
-        case .empty: return nil
-        case .search: return "Search"
-        case .githubRepo: return "Install Release"
-        case .flakeRef: return "Install Flake"
-        case .deepLink: return "Open Link"
-        case .dmgFile: return "Inspect .dmg"
-        case .brewFormula: return "Install via Nix"
-        }
+        UnifiedInputAppearance.accentColor(for: viewModel.detectedInputIntent)
     }
 
     private var inputDetectedHint: String? {
-        switch viewModel.detectedInputIntent {
-        case .empty:
-            return nil
-        case .search:
-            return nil
-        case .githubRepo(let raw):
-            return "Detected GitHub Release repository (\(raw)) · Press Return to inspect and install."
-        case .flakeRef(let raw):
-            return "Detected Nix flake reference (\(raw)) · Press Return to install."
-        case .deepLink:
-            return "Detected nix-app-store:// deep link · Press Return to open."
-        case .dmgFile(let url):
-            return "Detected disk image \(url.lastPathComponent) · Press Return to inspect and install."
-        case .brewFormula(_, let names, let isCask):
-            let kind = isCask ? "cask" : "formula"
-            let joined = names.joined(separator: ", ")
-            return "Detected Homebrew \(kind) (\(joined)) · Press Return to install declaratively via Nix instead of Homebrew."
-        }
+        UnifiedInputAppearance.detectedHint(for: viewModel.detectedInputIntent)
     }
 
     // MARK: - Setup Reminder
