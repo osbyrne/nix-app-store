@@ -13,6 +13,7 @@ export interface PageScanResult {
   readonly githubRelease: GithubReleaseLink | null;
   readonly directDmgName: string | null;
   readonly hasFlakeNixInDom: boolean;
+  readonly appLogoUrl: string | null;
 }
 
 export function cleanAppNameFromTitle(pageTitle: string, hostname: string): string {
@@ -84,6 +85,7 @@ export function scanPageLinks(
     githubRelease: bestGithubRelease,
     directDmgName,
     hasFlakeNixInDom,
+    appLogoUrl: null,
   };
 }
 
@@ -101,5 +103,22 @@ export function scanDocument(doc: Document, isGithubPage: boolean): PageScanResu
     });
   }
 
-  return scanPageLinks(links, isGithubPage);
+  const result = scanPageLinks(links, isGithubPage);
+  const logoElement = isGithubPage
+    ? null
+    : (doc.querySelector<HTMLLinkElement>('link[rel~="apple-touch-icon"]') ??
+      doc.querySelector<HTMLLinkElement>('link[rel~="icon"]'));
+  let appLogoUrl: string | null = null;
+  if (logoElement?.href) {
+    try {
+      const logoUrl = new URL(logoElement.href, doc.baseURI);
+      if (logoUrl.protocol === "https:" || logoUrl.protocol === "http:") {
+        appLogoUrl = logoUrl.href;
+      }
+    } catch {
+      appLogoUrl = null;
+    }
+  }
+
+  return { ...result, appLogoUrl };
 }

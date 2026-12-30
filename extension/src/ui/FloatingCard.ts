@@ -14,16 +14,17 @@ import {
   CloseIcon,
   DownloadIcon,
   SearchIcon,
-  SnowflakeIcon,
 } from "./icons";
 import { styles, sx } from "./sx";
 
 const Props = Schema.Struct({
   detection: DetectionResultSchema,
+  logoUrl: Schema.NullOr(Schema.String),
 });
 
 const Model = Schema.Struct({
   detection: DetectionResultSchema,
+  logoUrl: Schema.NullOr(Schema.String),
   selectedIndex: Schema.Number,
   dismissed: Schema.Boolean,
   opened: Schema.Boolean,
@@ -69,6 +70,7 @@ export const FloatingCard = Html.component({
   init: ($) =>
     $.set({
       detection: $.props.detection,
+      logoUrl: $.props.logoUrl,
       selectedIndex: 0,
       dismissed: false,
       opened: false,
@@ -119,12 +121,6 @@ export const FloatingCard = Html.component({
       .children(
         h.div.class(sx(styles.floatingCard)).children(
           h.div.class(sx(styles.headerRow)).children(
-            h.div.class(sx(styles.brandRow)).children(
-              h.span
-                .class(sx(styles.brandIconBox))
-                .children(SnowflakeIcon(h, 15)),
-              h.span.class(sx(styles.brandLabel)).children("Nix App Store"),
-            ),
             h.button
               .class(sx(styles.iconBtn))
               .attr("type", "button")
@@ -134,13 +130,10 @@ export const FloatingCard = Html.component({
               .children(CloseIcon(h, 14)),
           ),
 
-          h.div.class(sx(styles.titleRow)).children(
-            h.h2.class(sx(styles.appName)).children(model.detection.appName),
+          h.div.class(sx(styles.sourceRow)).children(
+            h.span.class(sx(styles.sourceLabel)).children("Source:"),
             h.span.class(sx(styles.badge)).children(active.badge),
           ),
-
-          h.p.class(sx(styles.summary)).children(model.detection.summary),
-
           h.code
             .class(sx(styles.targetPill))
             .children(formatInstallCommand(active)),
@@ -173,21 +166,25 @@ export const FloatingCard = Html.component({
                 ? CheckIcon(h, 15)
                 : isSearch
                   ? SearchIcon(h, 15)
-                  : DownloadIcon(h, 15),
+                  : model.logoUrl
+                    ? h.img
+                        .class(sx(styles.buttonLogo))
+                        .attr("src", model.logoUrl)
+                        .attr("alt", `${model.detection.appName} logo`)
+                    : DownloadIcon(h, 15),
               model.opened
                 ? "Opening Nix App Store…"
                 : actionLabelForOption(active),
             ),
 
           h.div.class(sx(styles.footerRow)).children(
-            h.span
-              .class(sx(styles.footerHint))
-              .children("Confirms in app before installing"),
             h.button
               .class(sx(styles.muteBtn))
               .attr("type", "button")
               .on("click", Message.ClickedMuteSite())
-              .children("Don't show here"),
+              .children(
+                `Don't show Nix App Store for ${model.detection.appName}`,
+              ),
           ),
         ),
       );

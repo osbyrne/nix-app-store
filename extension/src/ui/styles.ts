@@ -60,9 +60,9 @@ export const styles = stylex.create({
   headerRow: {
     display: "flex",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "flex-end",
     gap: "8px",
-    marginBottom: "10px",
+    marginBottom: "2px",
   },
   brandRow: {
     display: "flex",
@@ -143,6 +143,20 @@ export const styles = stylex.create({
     backgroundColor: {
       default: "rgba(37, 99, 235, 0.1)",
       [dark]: "rgba(59, 130, 246, 0.2)",
+    },
+  },
+  sourceRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    marginBottom: "8px",
+  },
+  sourceLabel: {
+    fontSize: "12px",
+    fontWeight: 600,
+    color: {
+      default: "#525d76",
+      [dark]: "#a8b3cf",
     },
   },
   summary: {
@@ -238,6 +252,13 @@ export const styles = stylex.create({
     },
     boxShadow: "0 4px 12px rgba(29, 78, 216, 0.32)",
   },
+  buttonLogo: {
+    width: "20px",
+    height: "20px",
+    borderRadius: "5px",
+    objectFit: "cover",
+    flexShrink: 0,
+  },
   primaryBtnOpened: {
     backgroundImage: "linear-gradient(180deg, #16a34a 0%, #15803d 100%)",
     boxShadow: "0 4px 12px rgba(22, 163, 74, 0.3)",
@@ -254,13 +275,6 @@ export const styles = stylex.create({
     borderTopColor: {
       default: "rgba(18, 21, 36, 0.08)",
       [dark]: "rgba(244, 246, 255, 0.1)",
-    },
-  },
-  footerHint: {
-    fontSize: "11px",
-    color: {
-      default: "#6b7691",
-      [dark]: "#8b97b4",
     },
   },
   muteBtn: {
