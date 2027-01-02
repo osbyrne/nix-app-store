@@ -1702,13 +1702,26 @@ struct AppsView: View {
         } subtitle: {
             HStack(spacing: 6) {
                 if isAdded, !input.shortNewVersion.isEmpty {
-                    VersionTransitionLabel(oldVersion: "", newVersion: input.shortNewVersion)
+                    VersionTransitionLabel(
+                        oldVersion: "",
+                        newVersion: input.shortNewVersion,
+                        newURL: input.newCommitURL
+                    )
                 } else if isRemoved, !input.shortOldVersion.isEmpty {
-                    Text(input.shortOldVersion)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.secondary)
+                    if let oldURL = input.oldCommitURL {
+                        CommitHashLink(label: input.shortOldVersion, url: oldURL, color: .secondary, weight: .regular)
+                    } else {
+                        Text(input.shortOldVersion)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
                 } else if !input.shortNewVersion.isEmpty {
-                    VersionTransitionLabel(oldVersion: input.shortOldVersion, newVersion: input.shortNewVersion)
+                    VersionTransitionLabel(
+                        oldVersion: input.shortOldVersion,
+                        newVersion: input.shortNewVersion,
+                        oldURL: input.oldCommitURL,
+                        newURL: input.newCommitURL
+                    )
                 }
 
                 if let dateStr = input.formattedDateTransition {

@@ -303,6 +303,66 @@ struct FlakeInputUpdate: Codable, Identifiable, Equatable {
         Self.shortRevision(rev: newRev, narHash: newNarHash)
     }
 
+    var oldCommitURL: URL? {
+        commitURL(for: oldRev)
+    }
+
+    var newCommitURL: URL? {
+        commitURL(for: newRev)
+    }
+
+    private func commitURL(for rawRev: String?) -> URL? {
+        guard let rev = rawRev?.trimmingCharacters(in: .whitespacesAndNewlines),
+              rev.count >= 7,
+              rev.allSatisfy(\.isHexDigit) else {
+            return nil
+        }
+        guard let (baseURL, commitSegment) = repositoryCommitBase() else {
+            return nil
+        }
+        guard let url = URL(string: "\(baseURL)\(commitSegment)\(rev)"),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        return url
+    }
+
+    private func repositoryCommitBase() -> (baseURL: String, commitSegment: String)? {
+        if let raw = compareUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let markers: [(needle: String, commitSegment: String)] = [
+                ("/-/compare/", "/-/commit/"),
+                ("/-/commit/", "/-/commit/"),
+                ("/compare/", "/commit/"),
+                ("/commit/", "/commit/"),
+            ]
+            for marker in markers {
+                if let range = raw.range(of: marker.needle) {
+                    return (String(raw[..<range.lowerBound]), marker.commitSegment)
+                }
+            }
+            let stype = sourceType?.lowercased()
+            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if stype == "github" {
+                return (trimmed, "/commit/")
+            }
+            if stype == "gitlab" {
+                return (trimmed, "/-/commit/")
+            }
+        }
+
+        if sourceType?.lowercased() == "github",
+           let label = sourceLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !label.isEmpty {
+            let path = label.hasPrefix("github:") ? String(label.dropFirst("github:".count)) : label
+            let parts = path.split(separator: "/")
+            if parts.count >= 2 {
+                return ("https://github.com/\(parts[0])/\(parts[1])", "/commit/")
+            }
+        }
+        return nil
+    }
+
     var formattedDateTransition: String? {
         let oldStr = Self.formatEpoch(oldLastModified)
         let newStr = Self.formatEpoch(newLastModified)

@@ -171,33 +171,71 @@ struct PillSegmentedControl<Option: Identifiable & Hashable>: View {
     }
 }
 
+/// Clickable monospaced commit hash link that opens the commit URL in the default browser.
+struct CommitHashLink: View {
+    let label: String
+    let url: URL
+    var color: Color = .accentColor
+    var weight: Font.Weight = .semibold
+    @State private var isHovered = false
+
+    var body: some View {
+        Link(destination: url) {
+            Text(label)
+                .font(.system(.caption, design: .monospaced).weight(weight))
+                .foregroundColor(color)
+                .underline(isHovered)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .pointerStyle(.link)
+        .help(url.absoluteString)
+        .accessibilityLabel("Commit \(label)")
+        .accessibilityHint("Opens commit on \(url.host ?? "browser")")
+    }
+}
+
 /// Displays an update version transition: old version, arrow, and new version.
+/// When commit URLs are supplied, the corresponding hashes become clickable links.
 struct VersionTransitionLabel: View {
     let oldVersion: String
     let newVersion: String
+    var oldURL: URL? = nil
+    var newURL: URL? = nil
 
     var body: some View {
         let oldText = oldVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         let newText = newVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         HStack(spacing: 4) {
             if !oldText.isEmpty {
-                Text(oldText)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if let oldURL {
+                    CommitHashLink(label: oldText, url: oldURL, color: .secondary, weight: .regular)
+                } else {
+                    Text(oldText)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             Image(systemName: "arrow.right")
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundColor(.secondary)
-            Text(newText)
-                .font(.system(.caption, design: .monospaced).weight(.semibold))
-                .foregroundColor(.accentColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .accessibilityHidden(true)
+            if let newURL {
+                CommitHashLink(label: newText, url: newURL, color: .accentColor, weight: .semibold)
+            } else {
+                Text(newText)
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(oldText.isEmpty ? "Update to \(newText)" : "Update from \(oldText) to \(newText)")
     }
 }
 
