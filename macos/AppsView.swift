@@ -2,16 +2,76 @@ import AppKit
 import SwiftUI
 
 enum InstalledFilterMode: String, CaseIterable, Identifiable {
-    case storeManaged = "Nix App Store"
-    case allPackages = "All Flake Packages"
-    case guiOnly = "GUI Apps"
+    case all = "All"
+    case nixFlakes = "Nix Flakes"
+    case nixGitHubURLs = "Nix GitHub URLs"
+    case nativeDMGs = "Native DMGs"
+    case homebrew = "Homebrew"
+    case installedBinaries = "Installed Binaries"
 
     var id: String { rawValue }
 }
 
 private final class AppsViewState: ObservableObject {
-    @Published var filterMode: InstalledFilterMode = .storeManaged
-    @Published var showIndirectFlakeInputs: Bool = false
+    @Published var filterMode: InstalledFilterMode = .all
+}
+
+private enum UnifiedAppRowItem: Identifiable {
+    case selfStoreUpdate
+    case lockfileNotice
+    case manifest(StoreAppEntry)
+    case standalone(StandaloneAppCandidate)
+    case homebrew(HomebrewPackage)
+    case external(source: ExternalPackageSource, pkg: ExternalSourcePackage)
+    case externalPending(ExternalPackageSource, errorMessage: String?)
+    case evaluated(AppUpdateItem)
+    case flakeInput(FlakeInputUpdate)
+
+    var id: String {
+        switch self {
+        case .selfStoreUpdate:
+            return "self-store-update"
+        case .lockfileNotice:
+            return "lockfile-notice"
+        case .manifest(let entry):
+            return "manifest:\(entry.id)"
+        case .standalone(let cand):
+            return "standalone:\(cand.id)"
+        case .homebrew(let pkg):
+            return "brew:\(pkg.id)"
+        case .external(_, let pkg):
+            return "ext:\(pkg.id)"
+        case .externalPending(let source, _):
+            return "ext-pending:\(source.id)"
+        case .evaluated(let item):
+            return "eval:\(item.id)"
+        case .flakeInput(let input):
+            return "input:\(input.id)"
+        }
+    }
+
+    var sortName: String {
+        switch self {
+        case .selfStoreUpdate:
+            return "Nix App Store"
+        case .lockfileNotice:
+            return "System flake lock"
+        case .manifest(let entry):
+            return entry.name
+        case .standalone(let cand):
+            return cand.appName
+        case .homebrew(let pkg):
+            return pkg.name
+        case .external(_, let pkg):
+            return pkg.pname
+        case .externalPending(let source, _):
+            return source.name
+        case .evaluated(let item):
+            return item.pname
+        case .flakeInput(let input):
+            return input.resolvedTitle
+        }
+    }
 }
 
 private enum UnifiedInputAppearance {
@@ -169,31 +229,11 @@ struct AppsView: View {
                     nixpkgsSearchResultsSection
                 }
 
-                if hasUpdatesSection {
-                    updatesAvailableSection
-                }
-
                 if !viewModel.duplicates.isEmpty {
                     duplicatesBanner
                 }
 
-                HStack(spacing: 12) {
-                    PillSegmentedControl(
-                        options: InstalledFilterMode.allCases,
-                        selection: $state.filterMode,
-                        title: \.rawValue
-                    )
-                    Spacer()
-                }
-
-                switch state.filterMode {
-                case .storeManaged:
-                    managedManifestContent
-                case .allPackages:
-                    evaluatedPackagesList(guiOnly: false)
-                case .guiOnly:
-                    evaluatedPackagesList(guiOnly: true)
-                }
+                unifiedAppsSection
             }
             .padding(.horizontal, 24)
             .padding(.top, 10)
@@ -430,531 +470,11 @@ struct AppsView: View {
         .help("nixpkgs#\(app.attr)")
     }
 
-    // MARK: - Updates Available (Pinned at Top)
+    // MARK: - Unified Apps List
 
-    private var updatableManifestEntries: [StoreAppEntry] {
-        filteredManifestApps.filter { entryHasUpdate($0) }
+    private var hasSearchQuery: Bool {
+        !viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-
-    private var upToDateManifestEntries: [StoreAppEntry] {
-        filteredManifestApps.filter { !entryHasUpdate($0) }
-    }
-
-    private var updatableNonManifestItems: [AppUpdateItem] {
-        guard let result = viewModel.checkResult else { return [] }
-        let manifestIDs = Set(viewModel.manifest.apps.map(\.id))
-        let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return result.updatesAvailable.filter { item in
-            if let mid = item.manifestEntryID, manifestIDs.contains(mid) { return false }
-            if q.isEmpty { return true }
-            return item.pname.lowercased().contains(q)
-        }
-    }
-
-    private var updatableExternalPackages: [(source: ExternalPackageSource, pkg: ExternalSourcePackage)] {
-        guard let result = viewModel.checkResult else { return [] }
-        let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var out: [(ExternalPackageSource, ExternalSourcePackage)] = []
-        for ext in result.externalSources {
-            guard let source = viewModel.externalSources.first(where: { $0.id == ext.sourceID }) else { continue }
-            for pkg in ext.updatesAvailable {
-                if q.isEmpty || pkg.pname.lowercased().contains(q) || source.name.lowercased().contains(q) {
-                    out.append((source, pkg))
-                }
-            }
-        }
-        return out
-    }
-
-    private var hasSelfStoreUpdateCard: Bool {
-        guard viewModel.hasSelfStoreUpdate else { return false }
-        // Don't double-show if Nix App Store is already in updatableManifestEntries
-        // or updatableNonManifestItems.
-        if updatableManifestEntries.contains(where: { isSelfAppEntry($0, bundle: nil) }) {
-            return false
-        }
-        if updatableNonManifestItems.contains(where: { $0.pname.lowercased() == "nix-app-store" }) {
-            return false
-        }
-        return true
-    }
-
-    private var filteredFlakeInputUpdates: [FlakeInputUpdate] {
-        guard let inputs = viewModel.checkResult?.flakeInputUpdates, !inputs.isEmpty else { return [] }
-        let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return inputs }
-        return inputs.filter {
-            $0.name.lowercased().contains(q)
-                || $0.resolvedTitle.lowercased().contains(q)
-                || $0.inputPath.lowercased().contains(q)
-                || ($0.sourceLabel?.lowercased().contains(q) ?? false)
-        }
-    }
-
-    private var appUpdateCount: Int {
-        (hasSelfStoreUpdateCard ? 1 : 0)
-            + updatableManifestEntries.count
-            + updatableNonManifestItems.count
-            + updatableExternalPackages.count
-    }
-
-    private var hasLockfileNotice: Bool {
-        guard let result = viewModel.checkResult else { return false }
-        return result.flakeLockChanged && result.flakeInputUpdates.isEmpty
-    }
-
-    private var visibleUpdateCount: Int {
-        let inputs = filteredFlakeInputUpdates
-        let directCount = inputs.filter(\.isDirect).count
-        let shown = directCount == 0 || state.showIndirectFlakeInputs ? inputs.count : directCount
-        return appUpdateCount + shown + (hasLockfileNotice ? 1 : 0)
-    }
-
-    private var needsSingleFlakeAction: Bool {
-        guard viewModel.updatesCount == 0, visibleUpdateCount == 1 else { return false }
-        if hasLockfileNotice { return true }
-        guard let inputs = viewModel.checkResult?.flakeInputUpdates,
-              inputs.count == 1, let input = inputs.first else { return false }
-        return !input.isDirect || input.changeKind == "removed"
-    }
-
-    private var hasUpdatesSection: Bool {
-        appUpdateCount > 0 || hasLockfileNotice || !filteredFlakeInputUpdates.isEmpty
-    }
-
-    @ViewBuilder
-    private var updatesAvailableSection: some View {
-        let count = appUpdateCount
-        let flakeInputs = filteredFlakeInputUpdates
-        let directFlakeInputs = flakeInputs.filter(\.isDirect)
-        let indirectFlakeInputs = flakeInputs.filter { !$0.isDirect }
-
-        if count > 0 {
-            updateSection("App updates (\(count))", showUpdateAll: true) {
-                appUpdateRows
-            }
-        }
-
-        if !flakeInputs.isEmpty || hasLockfileNotice {
-            let title = flakeInputs.isEmpty ? "System flake updates" : "System flake updates (\(flakeInputs.count))"
-            updateSection(title, showUpdateAll: count == 0) {
-                if !flakeInputs.isEmpty {
-                    flakeInputUpdatesList(
-                        directInputs: directFlakeInputs,
-                        indirectInputs: indirectFlakeInputs
-                    )
-                } else {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .font(.title2)
-                            .foregroundColor(.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Flake lockfile has newer revisions")
-                                .font(.headline)
-                            Text("Run Check Updates to inspect the exact flake inputs and commit revisions.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var appUpdateRows: some View {
-        if hasSelfStoreUpdateCard {
-            selfStoreUpdateCard
-        }
-
-        if !updatableManifestEntries.isEmpty {
-            LazyVGrid(columns: appColumns, alignment: .leading, spacing: 20) {
-                ForEach(updatableManifestEntries) { entry in
-                    manifestCard(entry)
-                }
-            }
-        }
-
-        if !updatableNonManifestItems.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(updatableNonManifestItems.enumerated()), id: \.element.id) { idx, item in
-                    nonManifestUpdateRow(item)
-                    if idx < updatableNonManifestItems.count - 1 {
-                        Divider()
-                    }
-                }
-            }
-        }
-
-        if !updatableExternalPackages.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(updatableExternalPackages.enumerated()), id: \.element.pkg.id) { idx, pair in
-                    externalPackageRow(pair.pkg, source: pair.source)
-                    if idx < updatableExternalPackages.count - 1 {
-                        Divider()
-                    }
-                }
-            }
-        }
-    }
-
-    private func updateSection<Content: View>(
-        _ headerTitle: String,
-        showUpdateAll: Bool,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.accentColor)
-                    Text(headerTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.primary)
-                }
-                Spacer()
-                let isUpdatingAll = viewModel.isActive(targetKey: "update-all")
-                let isQueuedAll = viewModel.isQueued(targetKey: "update-all")
-                if showUpdateAll, visibleUpdateCount > 1 || needsSingleFlakeAction {
-                    Button {
-                        viewModel.updateAll()
-                    } label: {
-                        if isUpdatingAll {
-                            HStack(spacing: 5) {
-                                ProgressView().controlSize(.mini)
-                                Text("Updating All…")
-                            }
-                        } else if isQueuedAll {
-                            Text("Queued")
-                        } else {
-                            Text(visibleUpdateCount > 1 ? "Update All" : "Update")
-                        }
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
-                    .disabled(isUpdatingAll || isQueuedAll)
-                }
-            }
-
-            Divider()
-
-            content()
-        }
-        .padding(16)
-        .translucentSurface(cornerRadius: 16, tint: .accentColor)
-    }
-
-    @ViewBuilder
-    private func flakeInputUpdatesList(
-        directInputs: [FlakeInputUpdate],
-        indirectInputs: [FlakeInputUpdate]
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            let primaryInputs = directInputs.isEmpty ? indirectInputs : directInputs
-            ForEach(Array(primaryInputs.enumerated()), id: \.element.id) { idx, input in
-                flakeInputUpdateRow(input)
-                if idx < primaryInputs.count - 1 {
-                    Divider()
-                }
-            }
-
-            if !directInputs.isEmpty && !indirectInputs.isEmpty {
-                Divider()
-                    .padding(.vertical, 6)
-                let indirectPreview = indirectInputs.prefix(4).map(\.resolvedTitle).joined(separator: ", ")
-                let extra = indirectInputs.count > 4 ? ", +\(indirectInputs.count - 4) more" : ""
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        state.showIndirectFlakeInputs.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: state.showIndirectFlakeInputs ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .frame(width: 12)
-                        Text("Indirect dependencies (\(indirectInputs.count))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
-                        Text("· \(indirectPreview)\(extra)")
-                            .font(.caption)
-                            .foregroundColor(.secondary.opacity(0.85))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if state.showIndirectFlakeInputs {
-                    ForEach(Array(indirectInputs.enumerated()), id: \.element.id) { idx, input in
-                        flakeInputUpdateRow(input)
-                        if idx < indirectInputs.count - 1 {
-                            Divider()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func parentLabel(for input: FlakeInputUpdate) -> String {
-        let parts = input.inputPath.split(separator: "/").map(String.init)
-        guard parts.count > 1 else { return "" }
-        let parentParts = parts.dropLast().map { seg -> String in
-            if let entry = viewModel.manifest.apps.first(where: { $0.inputName == seg }) {
-                return entry.name
-            }
-            return seg
-        }
-        return parentParts.joined(separator: " / ")
-    }
-
-    private func flakeInputBundlePath(_ input: FlakeInputUpdate) -> String? {
-        guard input.isDirect else { return nil }
-        if let entry = viewModel.manifest.apps.first(where: { $0.inputName == input.name }) {
-            let lookupAttr = entry.kind == .nixpkgs ? (entry.attr ?? entry.name) : entry.effectivePackageKey
-            return viewModel.bundlePath(forAttr: lookupAttr, name: entry.name, flakeUrl: entry.flakeUrl)
-        }
-        if input.resolvedTitle == "Nix App Store", !viewModel.selfBundlePath.isEmpty {
-            return viewModel.selfBundlePath
-        }
-        return nil
-    }
-
-    private func flakeInputUpdateRow(_ input: FlakeInputUpdate) -> some View {
-        let bundlePath = flakeInputBundlePath(input)
-        let isAdded = input.changeKind == "added"
-        let isRemoved = input.changeKind == "removed"
-        let tintColor: Color = isRemoved ? .red : (isAdded ? .green : (input.isDirect ? .accentColor : .secondary))
-
-        return HStack(spacing: 12) {
-            if let bpath = bundlePath {
-                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: bpath))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 36, height: 36)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(tintColor.opacity(0.14))
-                    Image(systemName: input.isDirect ? "arrow.triangle.branch" : "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(tintColor)
-                }
-                .frame(width: 36, height: 36)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(input.resolvedTitle)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-
-                    if let dn = input.displayName, !dn.isEmpty, dn != input.name {
-                        Text(input.name)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    if !input.isDirect {
-                        let parent = parentLabel(for: input)
-                        if !parent.isEmpty {
-                            Text("via \(parent)")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    if isAdded || isRemoved {
-                        Text(isAdded ? "Added" : "Removed")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(isAdded ? .green : .red)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill((isAdded ? Color.green : Color.red).opacity(0.14)))
-                    }
-                }
-
-                if let source = input.sourceLabel, !source.isEmpty {
-                    Text(source)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                HStack(spacing: 6) {
-                    if isAdded, !input.shortNewVersion.isEmpty {
-                        VersionTransitionLabel(oldVersion: "", newVersion: input.shortNewVersion)
-                    } else if isRemoved, !input.shortOldVersion.isEmpty {
-                        Text(input.shortOldVersion)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.secondary)
-                    } else if !input.shortNewVersion.isEmpty {
-                        VersionTransitionLabel(oldVersion: input.shortOldVersion, newVersion: input.shortNewVersion)
-                    }
-
-                    if let dateStr = input.formattedDateTransition {
-                        if !input.shortNewVersion.isEmpty || !input.shortOldVersion.isEmpty {
-                            Text("·")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        Text(dateStr)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 8) {
-                if let urlStr = input.compareUrl, !urlStr.isEmpty, let url = URL(string: urlStr) {
-                    Button {
-                        NSWorkspace.shared.open(url)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Diff")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
-                    .help("View commits in browser")
-                }
-
-                if input.isDirect && !isRemoved {
-                    let targetKey = input.name
-                    let isUpdating = viewModel.isActive(targetKey: targetKey)
-                    let isQueued = viewModel.isQueued(targetKey: targetKey)
-                    queueAwareUpdateButton(
-                        label: "Update",
-                        targetKey: targetKey,
-                        isUpdating: isUpdating,
-                        isQueued: isQueued
-                    ) {
-                        viewModel.updateSingleInput(
-                            input.name,
-                            displayName: input.resolvedTitle,
-                            targetID: targetKey
-                        )
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    private var selfStoreUpdateCard: some View {
-        HStack(spacing: 14) {
-            if !viewModel.selfBundlePath.isEmpty {
-                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: viewModel.selfBundlePath))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 44, height: 44)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.16))
-                    Image(systemName: "shippingbox.fill")
-                        .foregroundColor(.accentColor)
-                }
-                .frame(width: 44, height: 44)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Nix App Store")
-                    .font(.system(size: 14.5, weight: .semibold))
-                if let transition = selfStoreUpdateVersionTransition {
-                    VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
-                } else {
-                    Text(viewModel.storeUpdate.message)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(.accentColor)
-                }
-            }
-
-            Spacer()
-
-            if let action = viewModel.storeUpdate.action {
-                switch action {
-                case .updateInput:
-                    Button("Update via Nix") {
-                        viewModel.applyStoreUpdate()
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                case .restart:
-                    Button("Update & Restart") {
-                        viewModel.applyStoreUpdate()
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                }
-            }
-        }
-    }
-
-    private func nonManifestUpdateRow(_ item: AppUpdateItem) -> some View {
-        let targetKey = item.flakeInputName ?? item.id
-        let isUpdating = viewModel.isActive(targetKey: targetKey)
-        let isQueued = viewModel.isQueued(targetKey: targetKey)
-        let resolvedBundlePath: String? = {
-            if let bpath = item.appBundlePath, !bpath.isEmpty, FileManager.default.fileExists(atPath: bpath) {
-                return bpath
-            }
-            return viewModel.bundlePath(forAttr: item.pname, name: item.pname)
-        }()
-
-        return HStack(spacing: 12) {
-            if let bpath = resolvedBundlePath {
-                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: bpath))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 36, height: 36)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.14))
-                    Image(systemName: item.isGUIApp ? "app.badge" : "shippingbox.fill")
-                        .foregroundColor(.accentColor)
-                }
-                .frame(width: 36, height: 36)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.pname).font(.system(size: 14, weight: .semibold))
-                VersionTransitionLabel(oldVersion: item.currentVersion, newVersion: item.availableVersion)
-            }
-
-            Spacer()
-
-            queueAwareUpdateButton(
-                label: (item.flakeInputName != nil && item.flakeInputName != "nixpkgs") ? "Update" : "Update nixpkgs",
-                targetKey: targetKey,
-                isUpdating: isUpdating,
-                isQueued: isQueued
-            ) {
-                if let inputName = item.flakeInputName, !inputName.isEmpty, inputName != "nixpkgs" {
-                    viewModel.updateSingleInput(inputName, displayName: item.pname, targetID: targetKey)
-                } else {
-                    viewModel.updateSingleInput("nixpkgs", displayName: "nixpkgs apps", targetID: targetKey)
-                }
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    // MARK: - Filtered Collections
 
     private var filteredManifestApps: [StoreAppEntry] {
         let query = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1001,227 +521,852 @@ struct AppsView: View {
         }
     }
 
-    // MARK: - Managed Manifest Content
+    private var filteredEvaluatedItems: [AppUpdateItem] {
+        guard let result = viewModel.checkResult else { return [] }
+        let query = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return result.items }
+        return result.items.filter { $0.pname.lowercased().contains(query) }
+    }
+
+    private var filteredFlakeInputUpdates: [FlakeInputUpdate] {
+        guard let inputs = viewModel.checkResult?.flakeInputUpdates, !inputs.isEmpty else { return [] }
+        let query = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return inputs }
+        return inputs.filter {
+            $0.name.lowercased().contains(query)
+                || $0.resolvedTitle.lowercased().contains(query)
+                || $0.inputPath.lowercased().contains(query)
+                || ($0.sourceLabel?.lowercased().contains(query) ?? false)
+        }
+    }
+
+    private var hasSelfStoreUpdateItem: Bool {
+        guard viewModel.hasSelfStoreUpdate else { return false }
+        let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty && !"nix app store".contains(q) && !"nix-app-store".contains(q) {
+            return false
+        }
+        if filteredManifestApps.contains(where: { isSelfAppEntry($0, bundle: nil) }) {
+            return false
+        }
+        if filteredEvaluatedItems.contains(where: { $0.hasUpdate && $0.pname.lowercased() == "nix-app-store" }) {
+            return false
+        }
+        return true
+    }
+
+    private var hasLockfileNotice: Bool {
+        guard let result = viewModel.checkResult else { return false }
+        return result.flakeLockChanged && result.flakeInputUpdates.isEmpty && !hasSearchQuery
+    }
+
+    private func rowHasUpdate(_ item: UnifiedAppRowItem) -> Bool {
+        switch item {
+        case .selfStoreUpdate, .lockfileNotice:
+            return true
+        case .manifest(let entry):
+            return entryHasUpdate(entry)
+        case .external(_, let pkg):
+            return pkg.hasUpdate
+        case .evaluated(let eval):
+            return eval.hasUpdate
+        case .flakeInput(let input):
+            return input.changeKind != "removed"
+        case .standalone, .homebrew, .externalPending:
+            return false
+        }
+    }
+
+    private func externalRowItems() -> [UnifiedAppRowItem] {
+        let query = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var rows: [UnifiedAppRowItem] = []
+        for (source, result) in filteredExternalSources {
+            if let result {
+                if let err = result.errorMessage, !err.isEmpty {
+                    rows.append(.externalPending(source, errorMessage: err))
+                } else {
+                    let installed = result.packages.filter { pkg in
+                        guard pkg.isInstalled else { return false }
+                        if query.isEmpty || source.name.lowercased().contains(query) { return true }
+                        return pkg.pname.lowercased().contains(query)
+                    }
+                    for pkg in installed {
+                        rows.append(.external(source: source, pkg: pkg))
+                    }
+                }
+            } else {
+                rows.append(.externalPending(source, errorMessage: nil))
+            }
+        }
+        return rows
+    }
+
+    private func flakeInputRowItems(excludingManifestInputs: Bool) -> [UnifiedAppRowItem] {
+        let allInputs = filteredFlakeInputUpdates
+        let directInputs = allInputs.filter(\.isDirect)
+        let selected = directInputs.isEmpty ? allInputs : directInputs
+        let manifestInputNames: Set<String> = excludingManifestInputs
+            ? Set(viewModel.manifest.apps.compactMap { entry in
+                guard entryHasUpdate(entry), let name = entry.inputName, !name.isEmpty else { return nil }
+                return name
+            })
+            : []
+        return selected
+            .filter { !manifestInputNames.contains($0.name) }
+            .map { .flakeInput($0) }
+    }
+
+    private var unifiedRows: [UnifiedAppRowItem] {
+        var rows: [UnifiedAppRowItem] = []
+
+        switch state.filterMode {
+        case .all:
+            if hasSelfStoreUpdateItem {
+                rows.append(.selfStoreUpdate)
+            }
+            if hasLockfileNotice {
+                rows.append(.lockfileNotice)
+            }
+            rows.append(contentsOf: filteredManifestApps.map { .manifest($0) })
+            rows.append(contentsOf: filteredMigratableApps.map { .standalone($0) })
+            rows.append(contentsOf: filteredHomebrewPackages.map { .homebrew($0) })
+            rows.append(contentsOf: externalRowItems())
+
+            let manifestIDs = Set(viewModel.manifest.apps.map(\.id))
+            let selfShown = hasSelfStoreUpdateItem
+            let nonManifestEvaluated = filteredEvaluatedItems.filter { item in
+                if let mid = item.manifestEntryID, manifestIDs.contains(mid) { return false }
+                if selfShown && item.pname.lowercased() == "nix-app-store" { return false }
+                return true
+            }
+            rows.append(contentsOf: nonManifestEvaluated.map { .evaluated($0) })
+            rows.append(contentsOf: flakeInputRowItems(excludingManifestInputs: true))
+
+        case .nixFlakes:
+            if hasLockfileNotice {
+                rows.append(.lockfileNotice)
+            }
+            rows.append(contentsOf: filteredManifestApps
+                .filter { $0.kind == .flake || $0.kind == .nixpkgs }
+                .map { .manifest($0) })
+            rows.append(contentsOf: externalRowItems())
+            rows.append(contentsOf: flakeInputRowItems(excludingManifestInputs: true))
+
+        case .nixGitHubURLs:
+            rows.append(contentsOf: filteredManifestApps
+                .filter { $0.kind == .githubRelease }
+                .map { .manifest($0) })
+
+        case .nativeDMGs:
+            rows.append(contentsOf: filteredManifestApps
+                .filter { $0.kind == .directDmg }
+                .map { .manifest($0) })
+            rows.append(contentsOf: filteredMigratableApps.map { .standalone($0) })
+
+        case .homebrew:
+            rows.append(contentsOf: filteredHomebrewPackages.map { .homebrew($0) })
+
+        case .installedBinaries:
+            rows.append(contentsOf: filteredEvaluatedItems.map { .evaluated($0) })
+        }
+
+        return rows.sorted { lhs, rhs in
+            let lUp = rowHasUpdate(lhs)
+            let rUp = rowHasUpdate(rhs)
+            if lUp != rUp { return lUp }
+            let cmp = lhs.sortName.localizedCaseInsensitiveCompare(rhs.sortName)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private var visibleUpdateCount: Int {
+        unifiedRows.filter { rowHasUpdate($0) }.count
+    }
+
+    private var needsSingleFlakeAction: Bool {
+        guard viewModel.updatesCount == 0, visibleUpdateCount == 1 else { return false }
+        if hasLockfileNotice { return true }
+        guard let inputs = viewModel.checkResult?.flakeInputUpdates,
+              inputs.count == 1, let input = inputs.first else { return false }
+        return !input.isDirect || input.changeKind == "removed"
+    }
 
     @ViewBuilder
-    private var managedManifestContent: some View {
-        let hasContent = !upToDateManifestEntries.isEmpty
-            || !filteredExternalSources.isEmpty
-            || !filteredMigratableApps.isEmpty
-            || viewModel.homebrew.installed
-            || hasUpdatesSection
+    private var unifiedAppsSection: some View {
+        let rows = unifiedRows
+        let updatableCount = rows.filter { rowHasUpdate($0) }.count
 
-        if !hasContent {
-            VStack(spacing: 12) {
-                Image(systemName: "shippingbox")
-                    .font(.system(size: 38))
-                    .foregroundColor(.secondary)
-                Text(viewModel.manifest.apps.isEmpty ? "No apps installed via Nix App Store yet" : "No matching installed apps")
-                    .font(.headline)
-                Text("Search nixpkgs above, paste a GitHub repo or flake URL, or drop a .dmg file anywhere in this window.")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 440)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 56)
-        } else {
-            LazyVStack(alignment: .leading, spacing: 26) {
-                if !upToDateManifestEntries.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        sectionHeader("Installed (\(upToDateManifestEntries.count))")
-                        LazyVGrid(columns: appColumns, alignment: .leading, spacing: 20) {
-                            ForEach(upToDateManifestEntries) { entry in
-                                manifestCard(entry)
-                            }
-                        }
+        VStack(alignment: .leading, spacing: 10) {
+            filterAndActionsBar(updatableCount: updatableCount)
+
+            if state.filterMode == .homebrew && viewModel.homebrew.installed && viewModel.homebrew.packages.isEmpty {
+                homebrewAllMovedBanner
+            } else if rows.isEmpty {
+                emptyContentForCurrentFilter
+            } else {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, item in
+                        unifiedRow(item)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(idx.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.042))
+                            )
                     }
-                }
-
-                if !filteredMigratableApps.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .center) {
-                            Text("Standalone Apps Available in Nix (\(filteredMigratableApps.count))")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            if filteredMigratableApps.count > 1 {
-                                let remainingCount = filteredMigratableApps.filter {
-                                    !viewModel.isActive(targetKey: $0.id) && !viewModel.isQueued(targetKey: $0.id)
-                                }.count
-                                if remainingCount > 0 {
-                                    Button("Move All to Nix (\(remainingCount))") {
-                                        for cand in filteredMigratableApps {
-                                            viewModel.migrateStandaloneToNix(cand)
-                                        }
-                                    }
-                                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
-                                }
-                            }
-                        }
-                        Divider()
-
-                        LazyVGrid(columns: appColumns, alignment: .leading, spacing: 20) {
-                            ForEach(filteredMigratableApps) { cand in
-                                migratableCard(cand)
-                            }
-                        }
-                    }
-                }
-
-                if viewModel.homebrew.installed {
-                    homebrewSection
-                }
-
-                ForEach(filteredExternalSources, id: \.source.id) { source, result in
-                    externalSourceSection(source: source, result: result)
                 }
             }
         }
     }
 
-    // MARK: - Homebrew Migration Section
-
-    @ViewBuilder
-    private var homebrewSection: some View {
-        if viewModel.homebrew.packages.isEmpty {
-            HStack(spacing: 14) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.title2)
-                    .foregroundColor(.green)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("All Homebrew packages have been moved to Nix")
-                        .font(.headline)
-                    Text("Homebrew at \(viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix) has no remaining formulae or casks installed.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+    private func filterAndActionsBar(updatableCount: Int) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Picker("Source", selection: $state.filterMode) {
+                ForEach(InstalledFilterMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
                 }
-                Spacer()
-                let isRemovingBrew = viewModel.isActive(targetKey: "uninstall-homebrew")
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel("Filter by source")
+
+            contextualFilterActions
+
+            Spacer(minLength: 8)
+
+            let isUpdatingAll = viewModel.isActive(targetKey: "update-all")
+            let isQueuedAll = viewModel.isQueued(targetKey: "update-all")
+            if updatableCount > 1 || needsSingleFlakeAction || isUpdatingAll || isQueuedAll {
                 Button {
-                    viewModel.showUninstallHomebrewConfirmation = true
+                    viewModel.updateAll()
                 } label: {
-                    if isRemovingBrew {
+                    if isUpdatingAll {
                         HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
-                            Text("Deleting…")
+                            Text("Updating All…")
                         }
+                    } else if isQueuedAll {
+                        Text("Queued")
                     } else {
-                        Text("Delete Homebrew")
+                        Text(updatableCount > 1 ? "Update All (\(updatableCount))" : "Update")
                     }
                 }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .destructive))
-                .disabled(isRemovingBrew || viewModel.isQueued(targetKey: "uninstall-homebrew"))
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                .disabled(isUpdatingAll || isQueuedAll)
+                .padding(.trailing, 34)
             }
-            .padding(14)
-            .translucentSurface(cornerRadius: 14, tint: .green)
-        } else if !filteredHomebrewPackages.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("Homebrew (\(filteredHomebrewPackages.count))")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.secondary)
-                        if viewModel.isScanningHomebrew {
+        }
+        .padding(.horizontal, 12)
+    }
+
+    @ViewBuilder
+    private var contextualFilterActions: some View {
+        switch state.filterMode {
+        case .nativeDMGs:
+            let remaining = filteredMigratableApps.filter {
+                !viewModel.isActive(targetKey: $0.id) && !viewModel.isQueued(targetKey: $0.id)
+            }
+            if remaining.count > 1 {
+                Button("Move All to Nix (\(remaining.count))") {
+                    for cand in remaining {
+                        viewModel.migrateStandaloneToNix(cand)
+                    }
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+            }
+
+        case .homebrew:
+            if viewModel.homebrew.installed && !viewModel.homebrew.packages.isEmpty {
+                let migratableRemaining = filteredHomebrewPackages.filter {
+                    $0.canMoveToNix && !viewModel.isActive(targetKey: $0.id) && !viewModel.isQueued(targetKey: $0.id)
+                }
+                if migratableRemaining.count > 1 {
+                    Button("Move All to Nix (\(migratableRemaining.count))") {
+                        for pkg in migratableRemaining {
+                            viewModel.migrateHomebrewPackageToNix(pkg)
+                        }
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                }
+                if !viewModel.homebrew.managedByNix {
+                    let isAdopting = viewModel.isActive(targetKey: "adopt-homebrew")
+                    Button {
+                        viewModel.showAdoptHomebrewConfirmation = true
+                    } label: {
+                        if isAdopting {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini)
+                                Text("Moving…")
+                            }
+                        } else {
+                            Text("Move Homebrew to Nix")
+                        }
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+                    .disabled(isAdopting || viewModel.isQueued(targetKey: "adopt-homebrew"))
+                    .help("Adopt Homebrew taps, formulae, and casks declaratively in flake.nix via nix-darwin")
+                } else {
+                    sourceBadge("Managed by Nix", tint: .green)
+                }
+                if viewModel.isScanningHomebrew {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var emptyContentForCurrentFilter: some View {
+        switch state.filterMode {
+        case .all:
+            emptyFilterState(
+                symbol: "shippingbox",
+                title: hasSearchQuery ? "No matching apps or packages" : "No apps installed yet",
+                subtitle: "Search nixpkgs above, paste a GitHub repo or flake URL, or drop a .dmg file anywhere in this window."
+            )
+        case .nixFlakes:
+            emptyFilterState(
+                symbol: "link.circle",
+                title: hasSearchQuery ? "No matching Nix flake apps" : "No Nix flake apps installed",
+                subtitle: "Search nixpkgs or paste a flake reference in the search bar to install declaratively."
+            )
+        case .nixGitHubURLs:
+            emptyFilterState(
+                symbol: "arrow.down.circle",
+                title: hasSearchQuery ? "No matching GitHub Release apps" : "No GitHub Release apps installed",
+                subtitle: "Paste a GitHub repository URL into the search bar to install a release."
+            )
+        case .nativeDMGs:
+            emptyFilterState(
+                symbol: "externaldrive",
+                title: hasSearchQuery ? "No matching native DMG apps" : "No native DMG apps found",
+                subtitle: "Drop a .dmg file anywhere in this window to install it declaratively."
+            )
+        case .homebrew:
+            if !viewModel.homebrew.installed {
+                emptyFilterState(
+                    symbol: "mug",
+                    title: "Homebrew is not installed",
+                    subtitle: "No Homebrew installation was detected on this Mac."
+                )
+            } else {
+                emptyFilterState(
+                    symbol: "magnifyingglass",
+                    title: "No matching Homebrew packages",
+                    subtitle: "Try a different search query."
+                )
+            }
+        case .installedBinaries:
+            if viewModel.checkResult == nil {
+                VStack(spacing: 12) {
+                    Text("No flake package scan cached yet.")
+                        .font(.headline)
+                    Text("Run Check Updates to evaluate all packages in \(viewModel.config.flakePath)#\(viewModel.config.hostName).")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Button("Scan Flake Packages") {
+                        viewModel.checkForUpdates()
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 56)
+            } else {
+                emptyFilterState(
+                    symbol: "terminal",
+                    title: hasSearchQuery ? "No matching packages" : "No flake packages found",
+                    subtitle: "Try a different search query."
+                )
+            }
+        }
+    }
+
+    private var homebrewAllMovedBanner: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.title2)
+                .foregroundColor(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("All Homebrew packages have been moved to Nix")
+                    .font(.headline)
+                Text("Homebrew at \(viewModel.homebrew.prefix.isEmpty ? "/opt/homebrew" : viewModel.homebrew.prefix) has no remaining formulae or casks installed.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            let isRemovingBrew = viewModel.isActive(targetKey: "uninstall-homebrew")
+            Button {
+                viewModel.showUninstallHomebrewConfirmation = true
+            } label: {
+                if isRemovingBrew {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Deleting…")
+                    }
+                } else {
+                    Text("Delete Homebrew")
+                }
+            }
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .destructive))
+            .disabled(isRemovingBrew || viewModel.isQueued(targetKey: "uninstall-homebrew"))
+        }
+        .padding(14)
+        .translucentSurface(cornerRadius: 14, tint: .green)
+    }
+
+    private func emptyFilterState(symbol: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 38))
+                .foregroundColor(.secondary)
+            Text(title)
+                .font(.headline)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 56)
+    }
+
+    // MARK: - Duplicates Banner
+
+    private var duplicatesBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title3)
+                .foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(
+                    viewModel.duplicates.count == 1
+                        ? "1 duplicate standalone app found outside Nix App Store"
+                        : "\(viewModel.duplicates.count) duplicate standalone apps found outside Nix App Store"
+                )
+                .font(.headline)
+                Text("Nix App Store prioritizes its managed copies. Move duplicate copies in /Applications or ~/Applications to Trash, or quit Nix for an individual app from its menu.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button("Trash Duplicate\(viewModel.duplicates.count == 1 ? "" : "s")") {
+                viewModel.trashAllDuplicates()
+            }
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .destructive, compact: true))
+            .disabled(viewModel.isActive(targetKey: "trash-all-duplicates") || viewModel.isQueued(targetKey: "trash-all-duplicates"))
+        }
+        .padding(14)
+        .translucentSurface(cornerRadius: 14, tint: .orange)
+    }
+
+    // MARK: - Congruent Row Template
+
+    @ViewBuilder
+    private func unifiedRow(_ item: UnifiedAppRowItem) -> some View {
+        switch item {
+        case .selfStoreUpdate:
+            selfStoreUpdateRow
+        case .lockfileNotice:
+            lockfileNoticeRow
+        case .manifest(let entry):
+            manifestRow(entry)
+        case .standalone(let cand):
+            standaloneRow(cand)
+        case .homebrew(let pkg):
+            homebrewRow(pkg)
+        case .external(let source, let pkg):
+            externalRow(pkg, source: source)
+        case .externalPending(let source, let errorMessage):
+            externalPendingRow(source, errorMessage: errorMessage)
+        case .evaluated(let eval):
+            evaluatedRow(eval)
+        case .flakeInput(let input):
+            flakeInputRow(input)
+        }
+    }
+
+    private func congruentRow<Icon: View, Badges: View, Subtitle: View, Action: View, Trailing: View>(
+        @ViewBuilder icon: () -> Icon,
+        title: () -> String,
+        @ViewBuilder badges: () -> Badges,
+        @ViewBuilder subtitle: () -> Subtitle,
+        @ViewBuilder action: () -> Action,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            icon()
+                .frame(width: 36, height: 36)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(title())
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                    badges()
+                }
+                subtitle()
+            }
+
+            Spacer(minLength: 10)
+
+            HStack(spacing: 6) {
+                action()
+                trailing()
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func symbolIcon(_ name: String, tint: Color) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(tint.opacity(0.13))
+            Image(systemName: name)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(tint)
+        }
+    }
+
+    private func bundleIcon(_ path: String) -> some View {
+        Image(nsImage: AppIconStore.shared.bundleIcon(forPath: path))
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+    }
+
+    private func sourceBadge(_ text: String, tint: Color = .secondary) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(tint.opacity(tint == .secondary ? 0.13 : 0.16)))
+            .foregroundColor(tint)
+            .lineLimit(1)
+    }
+
+    private func rowOverflowMenu<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        Menu {
+            content()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+
+    private func manifestBadge(for kind: StoreAppKind) -> (label: String, tint: Color) {
+        switch kind {
+        case .nixpkgs: return ("nixpkgs", .secondary)
+        case .flake: return ("Flake", .purple)
+        case .githubRelease: return ("GitHub", .accentColor)
+        case .directDmg: return ("DMG", .secondary)
+        }
+    }
+
+    private var selfStoreUpdateRow: some View {
+        congruentRow {
+            if !viewModel.selfBundlePath.isEmpty {
+                bundleIcon(viewModel.selfBundlePath)
+            } else {
+                symbolIcon("shippingbox.fill", tint: .accentColor)
+            }
+        } title: {
+            "Nix App Store"
+        } badges: {
+            sourceBadge("This app", tint: .accentColor)
+        } subtitle: {
+            if let transition = selfStoreUpdateVersionTransition {
+                VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
+            } else {
+                Text(viewModel.storeUpdate.message)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.accentColor)
+                    .lineLimit(1)
+            }
+        } action: {
+            if let action = viewModel.storeUpdate.action {
+                switch action {
+                case .updateInput:
+                    Button("Update via Nix") {
+                        viewModel.applyStoreUpdate()
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                case .restart:
+                    Button("Update & Restart") {
+                        viewModel.applyStoreUpdate()
+                    }
+                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                }
+            }
+        } trailing: {
+            Color.clear
+        }
+    }
+
+    private var lockfileNoticeRow: some View {
+        congruentRow {
+            symbolIcon("arrow.triangle.branch", tint: .accentColor)
+        } title: {
+            "System flake lock changed"
+        } badges: {
+            sourceBadge("Flake", tint: .purple)
+        } subtitle: {
+            Text("Run Check Updates to inspect the exact flake inputs and commit revisions.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        } action: {
+            Button("Check Updates") {
+                viewModel.checkForUpdates()
+            }
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+            .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+        } trailing: {
+            Color.clear
+        }
+    }
+
+    private func manifestRow(_ entry: StoreAppEntry) -> some View {
+        let lookupAttr = entry.kind == .nixpkgs ? (entry.attr ?? entry.name) : entry.effectivePackageKey
+        let matched = viewModel.checkResult?.items.first { $0.manifestEntryID == entry.id }
+        let matchedBundle: String? = {
+            guard let path = matched?.appBundlePath, !path.isEmpty,
+                  FileManager.default.fileExists(atPath: path) else { return nil }
+            return path
+        }()
+        let bundle = matchedBundle ?? viewModel.bundlePath(forAttr: lookupAttr, name: entry.name, flakeUrl: entry.flakeUrl)
+        let isSelf = isSelfAppEntry(entry, bundle: bundle)
+        let isThirdParty = entry.kind == .flake || entry.kind == .githubRelease || entry.kind == .directDmg
+        let primaryDuplicate = viewModel.duplicates.first { $0.manifestEntryID == entry.id }
+        let isBusyThis = viewModel.isActive(targetKey: entry.id)
+            || (entry.kind == .flake && entry.inputName?.isEmpty == false && viewModel.isActive(targetKey: entry.inputName!))
+        let isQueuedThis = viewModel.isQueued(targetKey: entry.id)
+            || (entry.kind == .flake && entry.inputName?.isEmpty == false && viewModel.isQueued(targetKey: entry.inputName!))
+        let hasUpdate = entryHasUpdate(entry)
+        let version = installedVersion(for: entry, matched: matched, bundle: bundle)
+        let updateTransition = updateVersionTransition(for: entry, matched: matched, bundle: bundle, isSelf: isSelf)
+        let repoURL = githubURL(for: entry)
+        let badge = manifestBadge(for: entry.kind)
+
+        return congruentRow {
+            if let bundle {
+                bundleIcon(bundle)
+            } else {
+                symbolIcon(symbolForEntryKind(entry.kind), tint: isThirdParty ? .purple : .accentColor)
+            }
+        } title: {
+            entry.name
+        } badges: {
+            sourceBadge(isSelf ? "This app" : badge.label, tint: isSelf ? .accentColor : badge.tint)
+            if let dup = primaryDuplicate {
+                sourceBadge("Duplicate in \(dup.locationLabel)", tint: .orange)
+            }
+        } subtitle: {
+            if let transition = updateTransition {
+                VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
+            } else if let desc = entry.description, !desc.isEmpty {
+                Text(desc)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            } else if let version {
+                Text("\(cleanSourceLabel(for: entry)) · v\(version)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            } else {
+                Text(cleanSourceLabel(for: entry))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        } action: {
+            if hasUpdate || isBusyThis || isQueuedThis {
+                queueAwareUpdateButton(
+                    label: "Update",
+                    targetKey: entry.id,
+                    isUpdating: isBusyThis,
+                    isQueued: isQueuedThis
+                ) {
+                    triggerEntryUpdate(entry, isSelf: isSelf)
+                }
+            } else if isSelf {
+                let isCheckingSelf = viewModel.storeUpdate.channel == "nix"
+                    ? (viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+                    : viewModel.storeUpdate.checking
+                Button {
+                    if viewModel.storeUpdate.channel == "nix" {
+                        viewModel.checkForUpdates()
+                    } else {
+                        viewModel.checkStoreUpdate()
+                    }
+                } label: {
+                    if isCheckingSelf {
+                        HStack(spacing: 5) {
                             ProgressView().controlSize(.mini)
+                            Text("Checking…")
                         }
-                        if viewModel.homebrew.managedByNix {
-                            Text("Managed by Nix")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.green.opacity(0.16)))
-                                .foregroundColor(.green)
-                        }
+                    } else {
+                        Text("Check")
                     }
-
-                    Spacer()
-
-                    let migratableRemaining = filteredHomebrewPackages.filter {
-                        $0.canMoveToNix && !viewModel.isActive(targetKey: $0.id) && !viewModel.isQueued(targetKey: $0.id)
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+                .disabled(isCheckingSelf)
+            } else if let bundle {
+                Button("Open") {
+                    viewModel.openApp(at: bundle)
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+            }
+        } trailing: {
+            rowOverflowMenu {
+                if let dup = primaryDuplicate {
+                    Button {
+                        viewModel.trashDuplicate(dup)
+                    } label: {
+                        Label("Trash \(dup.locationLabel) Duplicate", systemImage: "trash")
                     }
-                    if migratableRemaining.count > 1 {
-                        Button("Move All to Nix (\(migratableRemaining.count))") {
-                            for pkg in migratableRemaining {
-                                viewModel.migrateHomebrewPackageToNix(pkg)
-                            }
-                        }
-                        .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                    Button {
+                        viewModel.pendingKeepStandalone = dup
+                    } label: {
+                        Label("Keep \(dup.locationLabel) Copy (Quit Nix)", systemImage: "arrow.uturn.backward")
                     }
-
-                    if !viewModel.homebrew.managedByNix {
-                        let isAdopting = viewModel.isActive(targetKey: "adopt-homebrew")
+                    Divider()
+                }
+                if let repoURL {
+                    Button {
+                        NSWorkspace.shared.open(repoURL)
+                    } label: {
+                        Label("View on GitHub", systemImage: "safari")
+                    }
+                }
+                if let bundle {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bundle)])
+                    } label: {
+                        Label("Reveal in Finder", systemImage: "folder")
+                    }
+                    if !isSelf {
                         Button {
-                            viewModel.showAdoptHomebrewConfirmation = true
+                            viewModel.pendingMoveToApplications = MoveToApplicationsRequest(
+                                entry: entry,
+                                bundlePath: bundle
+                            )
                         } label: {
-                            if isAdopting {
-                                HStack(spacing: 5) {
-                                    ProgressView().controlSize(.mini)
-                                    Text("Moving…")
-                                }
-                            } else {
-                                Text("Move Homebrew to Nix")
-                            }
+                            Label("Move to /Applications (Quit Nix)", systemImage: "arrow.up.right.square")
                         }
-                        .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
-                        .disabled(isAdopting || viewModel.isQueued(targetKey: "adopt-homebrew"))
-                        .help("Adopt Homebrew taps, formulae, and casks declaratively in flake.nix via nix-darwin")
                     }
                 }
                 Divider()
+                Button(role: .destructive) {
+                    viewModel.pendingRemovalEntry = entry
+                } label: {
+                    Label("Remove \(entry.name)", systemImage: "trash")
+                }
+            }
+        }
+        .help(cleanSourceLabel(for: entry))
+    }
 
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(filteredHomebrewPackages.enumerated()), id: \.element.id) { idx, pkg in
-                        homebrewPackageRow(pkg)
-                        if idx < filteredHomebrewPackages.count - 1 {
-                            Divider()
-                        }
+    private func standaloneRow(_ candidate: StandaloneAppCandidate) -> some View {
+        let isMoving = viewModel.isActive(targetKey: candidate.id)
+        let isQueued = viewModel.isQueued(targetKey: candidate.id)
+
+        return congruentRow {
+            bundleIcon(candidate.bundlePath)
+        } title: {
+            candidate.appName
+        } badges: {
+            sourceBadge("Standalone", tint: .secondary)
+            sourceBadge(candidate.locationLabel, tint: .secondary)
+        } subtitle: {
+            Text(candidate.summary.isEmpty ? "→ nixpkgs#\(candidate.catalogAttr)" : candidate.summary)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        } action: {
+            if isMoving {
+                Button {} label: {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Moving…")
                     }
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                .disabled(true)
+            } else if isQueued {
+                Button {
+                    viewModel.cancelQueuedOperation(targetKey: candidate.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("Queued")
+                    }
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .queued, compact: true))
+                .help("Queued for next Nix switch; click to cancel")
+            } else {
+                Button("Move to Nix") {
+                    viewModel.migrateStandaloneToNix(candidate)
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
+                .help("Install nixpkgs#\(candidate.catalogAttr) and move \(candidate.bundlePath) to Trash")
+            }
+        } trailing: {
+            rowOverflowMenu {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: candidate.bundlePath)])
+                } label: {
+                    Label("Reveal in Finder", systemImage: "folder")
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(candidate.bundlePath, forType: .string)
+                } label: {
+                    Label("Copy App Path", systemImage: "doc.on.doc")
                 }
             }
         }
     }
 
-    private func homebrewPackageRow(_ pkg: HomebrewPackage) -> some View {
+    private func homebrewRow(_ pkg: HomebrewPackage) -> some View {
         let isMoving = viewModel.isActive(targetKey: pkg.id)
         let isQueued = viewModel.isQueued(targetKey: pkg.id)
 
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.orange.opacity(0.12))
-                Image(systemName: pkg.isCask ? "shippingbox.fill" : "terminal")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.orange)
+        return congruentRow {
+            symbolIcon(pkg.isCask ? "shippingbox.fill" : "terminal", tint: .orange)
+        } title: {
+            pkg.name
+        } badges: {
+            sourceBadge("Homebrew", tint: .orange)
+            if pkg.isCask {
+                sourceBadge("cask", tint: .secondary)
             }
-            .frame(width: 28, height: 28)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(pkg.name)
-                        .font(.system(size: 13.5, weight: .semibold))
+        } subtitle: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if !pkg.version.isEmpty {
+                    Text(pkg.version)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
                         .lineLimit(1)
-                    if !pkg.version.isEmpty {
-                        Text(pkg.version)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                    if pkg.isCask {
-                        Text("cask")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                            .foregroundColor(.secondary)
-                    }
-                    if !pkg.nixpkgsAttr.isEmpty {
-                        Text("→ nixpkgs#\(pkg.nixpkgsAttr)")
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(.accentColor.opacity(0.85))
-                            .lineLimit(1)
-                    }
+                }
+                if !pkg.nixpkgsAttr.isEmpty {
+                    Text("→ nixpkgs#\(pkg.nixpkgsAttr)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.accentColor.opacity(0.85))
+                        .lineLimit(1)
                 }
                 if !pkg.summary.isEmpty {
                     Text(pkg.summary)
@@ -1230,9 +1375,7 @@ struct AppsView: View {
                         .lineLimit(1)
                 }
             }
-
-            Spacer(minLength: 8)
-
+        } action: {
             if isMoving {
                 Button {} label: {
                     HStack(spacing: 5) {
@@ -1274,517 +1417,136 @@ struct AppsView: View {
                     .padding(.vertical, 4)
                     .background(Capsule().fill(Color.primary.opacity(0.05)))
             }
-        }
-        .padding(.vertical, 6)
-    }
-
-    // MARK: - Cards & Rows
-
-    private var duplicatesBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.title3)
-                .foregroundColor(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    viewModel.duplicates.count == 1
-                        ? "1 duplicate standalone app found outside Nix App Store"
-                        : "\(viewModel.duplicates.count) duplicate standalone apps found outside Nix App Store"
-                )
-                .font(.headline)
-                Text("Nix App Store prioritizes its managed copies. Move duplicate copies in /Applications or ~/Applications to Trash, or quit Nix for an individual app from its menu.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-            Button("Trash Duplicate\(viewModel.duplicates.count == 1 ? "" : "s")") {
-                viewModel.trashAllDuplicates()
-            }
-            .buttonStyle(TintedCapsuleButtonStyle(variant: .destructive, compact: true))
-            .disabled(viewModel.isActive(targetKey: "trash-all-duplicates") || viewModel.isQueued(targetKey: "trash-all-duplicates"))
-        }
-        .padding(14)
-        .translucentSurface(cornerRadius: 14, tint: .orange)
-    }
-
-    private func migratableCard(_ candidate: StandaloneAppCandidate) -> some View {
-        let isMoving = viewModel.isActive(targetKey: candidate.id)
-        let isQueued = viewModel.isQueued(targetKey: candidate.id)
-
-        return HStack(alignment: .center, spacing: 14) {
-            Image(nsImage: AppIconStore.shared.bundleIcon(forPath: candidate.bundlePath))
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 48, height: 48)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(candidate.appName)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .lineLimit(1)
-                    Text(candidate.locationLabel)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Color.secondary.opacity(0.14))
-                        .foregroundColor(.secondary)
-                        .clipShape(Capsule())
-                }
-                Text(candidate.summary)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 8)
-
-            if isMoving {
-                Button {} label: {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text("Moving…")
-                    }
-                }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                .disabled(true)
-            } else if isQueued {
+        } trailing: {
+            rowOverflowMenu {
                 Button {
-                    viewModel.cancelQueuedOperation(targetKey: candidate.id)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(pkg.name, forType: .string)
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("Queued")
-                    }
+                    Label("Copy Package Name", systemImage: "doc.on.doc")
                 }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .queued))
-                .help("Queued for next Nix switch; click to cancel")
-            } else {
-                Button("Move to Nix") {
-                    viewModel.migrateStandaloneToNix(candidate)
-                }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                .help("Install nixpkgs#\(candidate.catalogAttr) and move \(candidate.bundlePath) to Trash")
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func manifestCard(_ entry: StoreAppEntry) -> some View {
-        let lookupAttr = entry.kind == .nixpkgs ? (entry.attr ?? entry.name) : entry.effectivePackageKey
-        let matched = viewModel.checkResult?.items.first { $0.manifestEntryID == entry.id }
-        let matchedBundle: String? = {
-            guard let path = matched?.appBundlePath, !path.isEmpty,
-                  FileManager.default.fileExists(atPath: path) else { return nil }
-            return path
-        }()
-        let bundle = matchedBundle ?? viewModel.bundlePath(forAttr: lookupAttr, name: entry.name, flakeUrl: entry.flakeUrl)
-        let isSelf = isSelfAppEntry(entry, bundle: bundle)
-        let isThirdParty = entry.kind == .flake || entry.kind == .githubRelease || entry.kind == .directDmg
-        let rowDuplicates = viewModel.duplicates.filter { $0.manifestEntryID == entry.id }
-        let primaryDuplicate = rowDuplicates.first
-        let isBusyThis = viewModel.isActive(targetKey: entry.id)
-            || (entry.kind == .flake && entry.inputName?.isEmpty == false && viewModel.isActive(targetKey: entry.inputName!))
-        let isQueuedThis = viewModel.isQueued(targetKey: entry.id)
-            || (entry.kind == .flake && entry.inputName?.isEmpty == false && viewModel.isQueued(targetKey: entry.inputName!))
-        let hasUpdate = entryHasUpdate(entry)
-        let version = installedVersion(for: entry, matched: matched, bundle: bundle)
-        let updateTransition = updateVersionTransition(for: entry, matched: matched, bundle: bundle, isSelf: isSelf)
-        let repoURL = githubURL(for: entry)
-
-        return HStack(alignment: .center, spacing: 14) {
-            if let bundle {
-                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: bundle))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 48, height: 48)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill((isThirdParty ? Color.purple : Color.accentColor).opacity(0.14))
-                    Image(systemName: symbolForEntryKind(entry.kind))
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundColor(isThirdParty ? .purple : .accentColor)
-                }
-                .frame(width: 48, height: 48)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(entry.name)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .lineLimit(1)
-                    if let dup = primaryDuplicate {
-                        Text("Duplicate in \(dup.locationLabel)")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Color.orange.opacity(0.16))
-                            .foregroundColor(.orange)
-                            .clipShape(Capsule())
-                    }
-                }
-
-                if isSelf {
-                    if let transition = updateTransition {
-                        HStack(spacing: 4) {
-                            Text("This app ·")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
-                        }
-                    } else if let version {
-                        Text("This app · v\(version)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text("This app")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                } else if let transition = updateTransition {
-                    VersionTransitionLabel(oldVersion: transition.old, newVersion: transition.new)
-                } else if let desc = entry.description, !desc.isEmpty {
-                    Text(desc)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
-                } else if let version {
-                    Text("\(cleanSourceLabel(for: entry)) · v\(version)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text(cleanSourceLabel(for: entry))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                if hasUpdate || isBusyThis || isQueuedThis {
-                    queueAwareUpdateButton(
-                        label: "Update",
-                        targetKey: entry.id,
-                        isUpdating: isBusyThis,
-                        isQueued: isQueuedThis
-                    ) {
-                        triggerEntryUpdate(entry, isSelf: isSelf)
-                    }
-                } else if isSelf {
-                    let isCheckingSelf = viewModel.storeUpdate.channel == "nix"
-                        ? (viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
-                        : viewModel.storeUpdate.checking
-                    Button {
-                        if viewModel.storeUpdate.channel == "nix" {
-                            viewModel.checkForUpdates()
-                        } else {
-                            viewModel.checkStoreUpdate()
-                        }
-                    } label: {
-                        if isCheckingSelf {
-                            HStack(spacing: 5) {
-                                ProgressView().controlSize(.mini)
-                                Text("Checking…")
-                            }
-                        } else {
-                            Text("Check")
-                        }
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral))
-                    .disabled(isCheckingSelf)
-                } else if let bundle {
-                    Button("Open") {
-                        viewModel.openApp(at: bundle)
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-                } else {
-                    Button {
-                        viewModel.pendingRemovalEntry = entry
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 14))
-                    }
-                    .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
-                    .help("Remove \(entry.name)")
-                }
-
-                Menu {
-                    if let dup = primaryDuplicate {
-                        Button {
-                            viewModel.trashDuplicate(dup)
-                        } label: {
-                            Label("Trash \(dup.locationLabel) Duplicate", systemImage: "trash")
-                        }
-                        Button {
-                            viewModel.pendingKeepStandalone = dup
-                        } label: {
-                            Label("Keep \(dup.locationLabel) Copy (Quit Nix)", systemImage: "arrow.uturn.backward")
-                        }
-                        Divider()
-                    }
-                    if let repoURL {
-                        Button {
-                            NSWorkspace.shared.open(repoURL)
-                        } label: {
-                            Label("View on GitHub", systemImage: "safari")
-                        }
-                    }
-                    if let bundle {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bundle)])
-                        } label: {
-                            Label("Reveal in Finder", systemImage: "folder")
-                        }
-                        if !isSelf {
-                            Button {
-                                viewModel.pendingMoveToApplications = MoveToApplicationsRequest(
-                                    entry: entry,
-                                    bundlePath: bundle
-                                )
-                            } label: {
-                                Label("Move to /Applications (Quit Nix)", systemImage: "arrow.up.right.square")
-                            }
-                        }
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        viewModel.pendingRemovalEntry = entry
-                    } label: {
-                        Label("Remove \(entry.name)", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
-        }
-        .padding(.vertical, 4)
-        .help(cleanSourceLabel(for: entry))
-    }
-
-    private func externalSourceSection(
-        source: ExternalPackageSource,
-        result: ExternalSourceCheckResult?
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("\(source.name) (External)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Button {
-                    openExternalSourceFile(source)
-                } label: {
-                    Label("Edit Nix File", systemImage: "doc.text")
-                }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
-                .help("Open \(source.sourcePath) to add or remove packages")
-
-                Button {
-                    viewModel.pendingExternalSourceRemoval = source
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
-                .help("Stop tracking \(source.name)")
-            }
-            Divider()
-
-            if let result {
-                if let err = result.errorMessage, !err.isEmpty {
-                    Label(err, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundColor(.red)
-                        .padding(.vertical, 8)
-                } else {
-                    let installedPkgs = result.packages
-                        .filter { pkg in
-                            guard pkg.isInstalled else { return false }
-                            let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                            if q.isEmpty || source.name.lowercased().contains(q) { return true }
-                            return pkg.pname.lowercased().contains(q)
-                        }
-                        .sorted { lhs, rhs in
-                            if lhs.hasUpdate != rhs.hasUpdate { return lhs.hasUpdate }
-                            return lhs.pname.localizedCaseInsensitiveCompare(rhs.pname) == .orderedAscending
-                        }
-                    if installedPkgs.isEmpty {
-                        Text("No installed packages found in this external source.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .padding(.vertical, 8)
-                    } else {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(installedPkgs.enumerated()), id: \.element.id) { idx, pkg in
-                                externalPackageRow(pkg, source: source)
-                                if idx < installedPkgs.count - 1 {
-                                    Divider()
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Text("Click Check Updates in the toolbar to scan this external source.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.vertical, 8)
             }
         }
     }
 
-    private func externalPackageRow(_ pkg: ExternalSourcePackage, source: ExternalPackageSource) -> some View {
+    private func externalRow(_ pkg: ExternalSourcePackage, source: ExternalPackageSource) -> some View {
         let tool = ToolRemoval(source: source, name: pkg.pname)
         let canRemove = tool.supported
         let isUpdating = viewModel.isActive(targetKey: source.id)
         let isQueued = viewModel.isQueued(targetKey: source.id)
 
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(0.06))
-                Image(systemName: "terminal")
-                    .font(.system(size: 12, weight: .medium))
+        return congruentRow {
+            symbolIcon("terminal", tint: .secondary)
+        } title: {
+            pkg.pname
+        } badges: {
+            sourceBadge(source.name, tint: .secondary)
+        } subtitle: {
+            if pkg.hasUpdate {
+                VersionTransitionLabel(oldVersion: pkg.currentVersion, newVersion: pkg.availableVersion)
+            } else if !pkg.currentVersion.isEmpty {
+                Text(pkg.currentVersion)
+                    .font(.system(.caption, design: .monospaced))
                     .foregroundColor(.secondary)
-            }
-            .frame(width: 28, height: 28)
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(pkg.pname)
-                    .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
-                if pkg.hasUpdate {
-                    VersionTransitionLabel(oldVersion: pkg.currentVersion, newVersion: pkg.availableVersion)
-                } else if !pkg.currentVersion.isEmpty {
-                    Text(pkg.currentVersion)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+            }
+        } action: {
+            if pkg.hasUpdate || isUpdating || isQueued {
+                queueAwareUpdateButton(
+                    label: "Update",
+                    targetKey: source.id,
+                    isUpdating: isUpdating,
+                    isQueued: isQueued
+                ) {
+                    viewModel.updateExternalSource(source)
                 }
             }
-
-            Spacer()
-
-            HStack(spacing: 6) {
-                if pkg.hasUpdate || isUpdating || isQueued {
-                    queueAwareUpdateButton(
-                        label: "Update",
-                        targetKey: source.id,
-                        isUpdating: isUpdating,
-                        isQueued: isQueued
-                    ) {
-                        viewModel.updateExternalSource(source)
-                    }
-                }
-
+        } trailing: {
+            rowOverflowMenu {
                 Button {
                     pendingToolRemoval = tool
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13.5))
+                    Label("Remove \(pkg.pname)…", systemImage: "trash")
                 }
-                .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
                 .disabled(!canRemove || isUpdating || isQueued)
-                .help(canRemove ? "Remove \(pkg.pname)" : "Use Edit Nix File to remove this tool")
-
-                Menu {
-                    Button {
-                        pendingToolRemoval = tool
-                    } label: {
-                        Label("Remove \(pkg.pname)…", systemImage: "trash")
-                    }
-                    .disabled(!canRemove || isUpdating || isQueued)
-                    Button {
-                        revealExternalSourceFile(source)
-                    } label: {
-                        Label("Reveal Nix File in Finder", systemImage: "folder")
-                    }
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(pkg.pname, forType: .string)
-                    } label: {
-                        Label("Copy Package Name", systemImage: "doc.on.doc")
-                    }
+                Divider()
+                Button {
+                    openExternalSourceFile(source)
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
+                    Label("Edit \(sourceFileName(source))", systemImage: "doc.text")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
+                Button {
+                    revealExternalSourceFile(source)
+                } label: {
+                    Label("Reveal Nix File in Finder", systemImage: "folder")
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(pkg.pname, forType: .string)
+                } label: {
+                    Label("Copy Package Name", systemImage: "doc.on.doc")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    viewModel.pendingExternalSourceRemoval = source
+                } label: {
+                    Label("Stop Tracking \(source.name)", systemImage: "xmark.circle")
+                }
             }
         }
-        .padding(.vertical, 7)
     }
 
-    // MARK: - Evaluated Flake Packages List (Updates Sorted to Top)
-
-    @ViewBuilder
-    private func evaluatedPackagesList(guiOnly: Bool) -> some View {
-        if let result = viewModel.checkResult {
-            let q = viewModel.searchFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let filtered = result.items
-                .filter { item in
-                    if guiOnly && !item.isGUIApp { return false }
-                    if q.isEmpty { return true }
-                    return item.pname.lowercased().contains(q)
-                }
-                .sorted { lhs, rhs in
-                    if lhs.hasUpdate != rhs.hasUpdate { return lhs.hasUpdate }
-                    return lhs.pname.localizedCaseInsensitiveCompare(rhs.pname) == .orderedAscending
-                }
-
-            if filtered.isEmpty {
-                Text(guiOnly ? "No GUI .app bundles detected in flake." : "No packages matched.")
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 64)
+    private func externalPendingRow(_ source: ExternalPackageSource, errorMessage: String?) -> some View {
+        congruentRow {
+            symbolIcon(
+                errorMessage != nil ? "exclamationmark.triangle.fill" : "shippingbox",
+                tint: errorMessage != nil ? .red : .secondary
+            )
+        } title: {
+            source.name
+        } badges: {
+            sourceBadge("External", tint: .secondary)
+        } subtitle: {
+            if let err = errorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .lineLimit(1)
             } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
-                        evaluatedPackageRow(item)
-                        if idx < filtered.count - 1 {
-                            Divider()
-                        }
-                    }
-                }
-            }
-        } else {
-            VStack(spacing: 12) {
-                Text("No flake package scan cached yet.")
-                    .font(.headline)
-                Text("Run Check Updates to evaluate all packages in \(viewModel.config.flakePath)#\(viewModel.config.hostName).")
-                    .font(.subheadline)
+                Text("Click Check Updates to scan this external source.")
+                    .font(.caption)
                     .foregroundColor(.secondary)
-                Button("Scan Flake Packages") {
-                    viewModel.checkForUpdates()
-                }
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 64)
+        } action: {
+            Button("Check Updates") {
+                viewModel.checkForUpdates()
+            }
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .neutral, compact: true))
+            .disabled(viewModel.isActive(targetKey: "check-updates") || viewModel.isQueued(targetKey: "check-updates"))
+        } trailing: {
+            rowOverflowMenu {
+                Button {
+                    openExternalSourceFile(source)
+                } label: {
+                    Label("Edit \(sourceFileName(source))", systemImage: "doc.text")
+                }
+                Button {
+                    revealExternalSourceFile(source)
+                } label: {
+                    Label("Reveal Nix File in Finder", systemImage: "folder")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    viewModel.pendingExternalSourceRemoval = source
+                } label: {
+                    Label("Stop Tracking \(source.name)", systemImage: "xmark.circle")
+                }
+            }
         }
     }
 
-    private func evaluatedPackageRow(_ item: AppUpdateItem) -> some View {
+    private func evaluatedRow(_ item: AppUpdateItem) -> some View {
         let resolvedBundlePath: String? = {
             if let bpath = item.appBundlePath, !bpath.isEmpty,
                FileManager.default.fileExists(atPath: bpath) {
@@ -1800,130 +1562,201 @@ struct AppsView: View {
             if let entry = matchedEntry { return isSelfAppEntry(entry, bundle: resolvedBundlePath) }
             return item.pname.lowercased() == "nix-app-store"
         }()
+        let badgeLabel: String = {
+            switch item.source.lowercased() {
+            case "system": return "System"
+            case "home": return "Home"
+            case "github": return "GitHub"
+            default: return "Flake"
+            }
+        }()
 
-        return HStack(spacing: 12) {
+        return congruentRow {
             if let bpath = resolvedBundlePath {
-                Image(nsImage: AppIconStore.shared.bundleIcon(forPath: bpath))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 34, height: 34)
+                bundleIcon(bpath)
             } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                    Image(systemName: item.isGUIApp ? "app.fill" : "terminal")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(.secondary)
-                }
-                .frame(width: 34, height: 34)
+                symbolIcon(item.isGUIApp ? "app.fill" : "terminal", tint: .secondary)
             }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.pname)
-                    .font(.system(size: 13.5, weight: .semibold))
-                if item.hasUpdate {
-                    VersionTransitionLabel(oldVersion: item.currentVersion, newVersion: item.availableVersion)
+        } title: {
+            item.pname
+        } badges: {
+            sourceBadge(badgeLabel, tint: .secondary)
+        } subtitle: {
+            if item.hasUpdate {
+                VersionTransitionLabel(oldVersion: item.currentVersion, newVersion: item.availableVersion)
+            } else {
+                Text(item.currentVersion.isEmpty ? "installed" : "v\(item.currentVersion)")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        } action: {
+            if item.hasUpdate {
+                if let entry = matchedEntry {
+                    queueAwareUpdateButton(
+                        label: "Update",
+                        targetKey: entry.id,
+                        isUpdating: viewModel.isActive(targetKey: entry.id),
+                        isQueued: viewModel.isQueued(targetKey: entry.id)
+                    ) {
+                        triggerEntryUpdate(entry, isSelf: isSelf)
+                    }
                 } else {
-                    Text(item.currentVersion.isEmpty ? "installed" : "v\(item.currentVersion)")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.secondary)
+                    let targetKey = item.flakeInputName ?? item.id
+                    queueAwareUpdateButton(
+                        label: (item.flakeInputName != nil && item.flakeInputName != "nixpkgs") ? "Update" : "Update nixpkgs",
+                        targetKey: targetKey,
+                        isUpdating: viewModel.isActive(targetKey: targetKey),
+                        isQueued: viewModel.isQueued(targetKey: targetKey)
+                    ) {
+                        if let inputName = item.flakeInputName, !inputName.isEmpty, inputName != "nixpkgs" {
+                            viewModel.updateSingleInput(inputName, displayName: item.pname, targetID: targetKey)
+                        } else {
+                            viewModel.updateSingleInput("nixpkgs", displayName: "nixpkgs apps", targetID: targetKey)
+                        }
+                    }
                 }
+            } else if !isSelf, let bpath = resolvedBundlePath {
+                Button("Open") {
+                    viewModel.openApp(at: bpath)
+                }
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
             }
-
-            Spacer()
-
-            HStack(spacing: 6) {
-                if item.hasUpdate {
-                    if let entry = matchedEntry {
-                        queueAwareUpdateButton(
-                            label: "Update",
-                            targetKey: entry.id,
-                            isUpdating: viewModel.isActive(targetKey: entry.id),
-                            isQueued: viewModel.isQueued(targetKey: entry.id)
-                        ) {
-                            triggerEntryUpdate(entry, isSelf: isSelf)
-                        }
-                    } else {
-                        let targetKey = item.flakeInputName ?? item.id
-                        queueAwareUpdateButton(
-                            label: (item.flakeInputName != nil && item.flakeInputName != "nixpkgs") ? "Update" : "Update nixpkgs",
-                            targetKey: targetKey,
-                            isUpdating: viewModel.isActive(targetKey: targetKey),
-                            isQueued: viewModel.isQueued(targetKey: targetKey)
-                        ) {
-                            if let inputName = item.flakeInputName, !inputName.isEmpty, inputName != "nixpkgs" {
-                                viewModel.updateSingleInput(inputName, displayName: item.pname, targetID: targetKey)
-                            } else {
-                                viewModel.updateSingleInput("nixpkgs", displayName: "nixpkgs apps", targetID: targetKey)
-                            }
-                        }
-                    }
-                } else if !isSelf, let bpath = resolvedBundlePath {
-                    Button("Open") {
-                        viewModel.openApp(at: bpath)
-                    }
-                    .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
-                } else if let entry = matchedEntry, !item.isGUIApp {
+        } trailing: {
+            rowOverflowMenu {
+                if let bpath = resolvedBundlePath {
                     Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bpath)])
+                    } label: {
+                        Label("Reveal in Finder", systemImage: "folder")
+                    }
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.pname, forType: .string)
+                } label: {
+                    Label("Copy Package Name", systemImage: "doc.on.doc")
+                }
+                if let entry = matchedEntry {
+                    if let repoURL = githubURL(for: entry) {
+                        Button {
+                            NSWorkspace.shared.open(repoURL)
+                        } label: {
+                            Label("View on GitHub", systemImage: "safari")
+                        }
+                    }
+                    Divider()
+                    Button(role: .destructive) {
                         viewModel.pendingRemovalEntry = entry
                     } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13.5))
+                        Label("Remove \(entry.name)", systemImage: "trash")
                     }
-                    .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
-                    .help("Remove \(entry.name)")
-                }
-
-                if matchedEntry != nil || resolvedBundlePath != nil {
-                    Menu {
-                        if let bpath = resolvedBundlePath {
-                            Button {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bpath)])
-                            } label: {
-                                Label("Reveal in Finder", systemImage: "folder")
-                            }
-                        }
-                        if let entry = matchedEntry {
-                            if let repoURL = githubURL(for: entry) {
-                                Button {
-                                    NSWorkspace.shared.open(repoURL)
-                                } label: {
-                                    Label("View on GitHub", systemImage: "safari")
-                                }
-                            }
-                            Divider()
-                            Button(role: .destructive) {
-                                viewModel.pendingRemovalEntry = entry
-                            } label: {
-                                Label("Remove \(entry.name)", systemImage: "trash")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Circle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
                 } else {
+                    Divider()
                     Button {
                         let flakeFile = URL(fileURLWithPath: NSString(string: viewModel.config.flakePath).expandingTildeInPath)
                             .appendingPathComponent("flake.nix")
                         NSWorkspace.shared.open(flakeFile)
                     } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13.5))
+                        Label("Open flake.nix", systemImage: "doc.text")
                     }
-                    .buttonStyle(SubtleIconButtonStyle(tint: .secondary))
-                    .help("Open flake.nix to remove \(item.pname)")
                 }
             }
         }
-        .padding(.vertical, 8)
+    }
+
+    private func flakeInputBundlePath(_ input: FlakeInputUpdate) -> String? {
+        guard input.isDirect else { return nil }
+        if let entry = viewModel.manifest.apps.first(where: { $0.inputName == input.name }) {
+            let lookupAttr = entry.kind == .nixpkgs ? (entry.attr ?? entry.name) : entry.effectivePackageKey
+            return viewModel.bundlePath(forAttr: lookupAttr, name: entry.name, flakeUrl: entry.flakeUrl)
+        }
+        if input.resolvedTitle == "Nix App Store", !viewModel.selfBundlePath.isEmpty {
+            return viewModel.selfBundlePath
+        }
+        return nil
+    }
+
+    private func flakeInputRow(_ input: FlakeInputUpdate) -> some View {
+        let bundlePath = flakeInputBundlePath(input)
+        let isAdded = input.changeKind == "added"
+        let isRemoved = input.changeKind == "removed"
+        let tintColor: Color = isRemoved ? .red : (isAdded ? .green : (input.isDirect ? .accentColor : .secondary))
+
+        return congruentRow {
+            if let bpath = bundlePath {
+                bundleIcon(bpath)
+            } else {
+                symbolIcon(
+                    input.isDirect ? "arrow.triangle.branch" : "point.3.connected.trianglepath.dotted",
+                    tint: tintColor
+                )
+            }
+        } title: {
+            input.resolvedTitle
+        } badges: {
+            sourceBadge("Flake Input", tint: .purple)
+            if isAdded || isRemoved {
+                sourceBadge(isAdded ? "Added" : "Removed", tint: isAdded ? .green : .red)
+            }
+        } subtitle: {
+            HStack(spacing: 6) {
+                if isAdded, !input.shortNewVersion.isEmpty {
+                    VersionTransitionLabel(oldVersion: "", newVersion: input.shortNewVersion)
+                } else if isRemoved, !input.shortOldVersion.isEmpty {
+                    Text(input.shortOldVersion)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.secondary)
+                } else if !input.shortNewVersion.isEmpty {
+                    VersionTransitionLabel(oldVersion: input.shortOldVersion, newVersion: input.shortNewVersion)
+                }
+
+                if let dateStr = input.formattedDateTransition {
+                    Text(dateStr)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                } else if let source = input.sourceLabel, !source.isEmpty {
+                    Text(source)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        } action: {
+            if input.isDirect && !isRemoved {
+                let targetKey = input.name
+                queueAwareUpdateButton(
+                    label: "Update",
+                    targetKey: targetKey,
+                    isUpdating: viewModel.isActive(targetKey: targetKey),
+                    isQueued: viewModel.isQueued(targetKey: targetKey)
+                ) {
+                    viewModel.updateSingleInput(
+                        input.name,
+                        displayName: input.resolvedTitle,
+                        targetID: targetKey
+                    )
+                }
+            }
+        } trailing: {
+            rowOverflowMenu {
+                if let urlStr = input.compareUrl, !urlStr.isEmpty, let url = URL(string: urlStr) {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Label("View Diff in Browser", systemImage: "arrow.up.right")
+                    }
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(input.name, forType: .string)
+                } label: {
+                    Label("Copy Input Name", systemImage: "doc.on.doc")
+                }
+            }
+        }
     }
 
     // MARK: - Helpers
@@ -1945,7 +1778,7 @@ struct AppsView: View {
                     Text("Updating…")
                 }
             }
-            .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
             .disabled(true)
         } else if isQueued {
             Button {
@@ -1957,7 +1790,7 @@ struct AppsView: View {
                     Text("Queued")
                 }
             }
-            .buttonStyle(TintedCapsuleButtonStyle(variant: .queued))
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .queued, compact: true))
             .help("Click to cancel from queue")
         } else if isQueuedAll {
             Button {} label: {
@@ -1967,20 +1800,11 @@ struct AppsView: View {
                     Text("Queued")
                 }
             }
-            .buttonStyle(TintedCapsuleButtonStyle(variant: .queued))
+            .buttonStyle(TintedCapsuleButtonStyle(variant: .queued, compact: true))
             .disabled(true)
         } else {
             Button(label, action: action)
-                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent))
-        }
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.secondary)
-            Divider()
+                .buttonStyle(TintedCapsuleButtonStyle(variant: .accent, compact: true))
         }
     }
 

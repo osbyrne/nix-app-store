@@ -109,10 +109,6 @@ struct StoreToolbarModifier: ViewModifier {
                     .help("Re-check environment and .dmg handler status")
                 }
             } else {
-                ToolbarItem(placement: .primaryAction) {
-                    UnifiedInputToolbarField(viewModel: viewModel)
-                }
-
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         viewModel.checkForUpdates()
@@ -163,7 +159,16 @@ struct StoreToolbarModifier: ViewModifier {
                 }
             }
 
-            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+
+            if !viewModel.isShowingSettings {
+                ToolbarItem(placement: .primaryAction) {
+                    UnifiedInputToolbarField(viewModel: viewModel)
+                }
+                .sharedBackgroundVisibility(.hidden)
+
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+            }
 
             ToolbarItem(placement: .primaryAction) {
                 Button {
